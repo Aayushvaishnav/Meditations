@@ -255,7 +255,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           python3 - <<'EOF'
-          import glob, hashlib, json, os, urllib.parse, urllib.request
+          import glob, hashlib, json, os, textwrap, urllib.parse, urllib.request
 
           repo, tag, token = os.environ["REPO"], os.environ["TAG"], os.environ["GH_TOKEN"]
           api = f"https://api.github.com/repos/{repo}"
@@ -270,21 +270,22 @@ jobs:
                   body = resp.read()
                   return json.loads(body) if body else {}
 
-          body = """Desktop builds of Meditations for Linux x86_64 and Windows x64 — the backend is bundled, no Python needed.
+          body = textwrap.dedent("""\
+              Desktop builds of Meditations for Linux x86_64 and Windows x64 — the backend is bundled, no Python needed.
 
-          ### Linux
-          - **Fedora / RHEL** — `sudo dnf install ./Meditations_*.rpm`
-          - **Debian / Ubuntu** — `sudo apt install ./Meditations_*.deb`
-          - **Any distro** — `chmod +x Meditations_*.AppImage && ./Meditations_*.AppImage`
-            (needs libfuse2; Fedora: `sudo dnf install fuse`, or run with `--appimage-extract-and-run`)
+              ### Linux
+              - **Fedora / RHEL** — `sudo dnf install ./Meditations_*.rpm`
+              - **Debian / Ubuntu** — `sudo apt install ./Meditations_*.deb`
+              - **Any distro** — `chmod +x Meditations_*.AppImage && ./Meditations_*.AppImage`
+                (needs libfuse2; Fedora: `sudo dnf install fuse`, or run with `--appimage-extract-and-run`)
 
-          ### Windows
-          - **Installer (recommended)** — run `Meditations_*_x64-setup.exe` (NSIS) or `Meditations_*_x64_en-US.msi` (MSI)
+              ### Windows
+              - **Installer (recommended)** — run `Meditations_*_x64-setup.exe` (NSIS) or `Meditations_*_x64_en-US.msi` (MSI)
 
-          Data lives in `~/.local/share/dev.journal.app/journal.db` (Linux) or `%APPDATA%\\dev.journal.app\\journal.db` (Windows).
-          To import an existing dev database, set `MEDITATIONS_LEGACY_DB=/path/to/backend/data/journal.db`
-          before first launch (stop the dev backend first — the import is skipped
-          while `-wal`/`-shm` sidecars exist)."""
+              Data lives in `~/.local/share/dev.journal.app/journal.db` (Linux) or `%APPDATA%\\dev.journal.app\\journal.db` (Windows).
+              To import an existing dev database, set `MEDITATIONS_LEGACY_DB=/path/to/backend/data/journal.db`
+              before first launch (stop the dev backend first — the import is skipped
+              while `-wal`/`-shm` sidecars exist).""")
 
           releases = req(f"{api}/releases?per_page=100")
           mine = [r for r in releases if r.get("draft") and r.get("tag_name") == tag]

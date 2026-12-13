@@ -1,6 +1,6 @@
 [package]
 name = "meditations"
-version = "0.2.1"
+version = "0.3.0"
 description = "Meditations — local-first personal life-OS for tasks, journaling, and AI reviews"
 authors = ["Meditations Contributors"]
 license = "MIT"
