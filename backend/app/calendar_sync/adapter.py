@@ -146,9 +146,14 @@ class CalDAVAdapter:
                     if total > MAX_CALDAV_RESPONSE_BYTES:
                         raise ProtocolError("CalDAV response exceeded maximum size limit")
                     chunks.append(chunk)
+                headers = httpx.Headers(
+                    (k, v)
+                    for k, v in stream.headers.multi_items()
+                    if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+                )
                 response = httpx.Response(
                     status_code=stream.status_code,
-                    headers=stream.headers,
+                    headers=headers,
                     content=b"".join(chunks),
                     request=stream.request,
                 )
