@@ -47,6 +47,7 @@ export function useSaveAppPrefs() {
   return useMutation({
     mutationFn: (input: {
       target_deep_work_hours?: number
+      user_timezone?: string
       scheduled_reviews_enabled?: boolean
       review_max_lookback_days?: number
     }) => api.put<AppPrefs>("/settings/app", input),

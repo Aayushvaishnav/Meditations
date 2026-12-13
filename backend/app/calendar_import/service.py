@@ -1,4 +1,5 @@
 """Atomic source-scoped replacement; absent identities are retained."""
+import asyncio
 from dataclasses import asdict
 
 from fastapi import HTTPException
@@ -20,7 +21,11 @@ async def require_source(session: AsyncSession, source_id: str) -> CalendarImpor
 
 
 async def import_calendar(session: AsyncSession, request: ImportRequest) -> ImportResult:
-    parsed = parse_calendar(request.content)
+    def _parse_incoming() -> tuple:
+        cleaned = request.content.removeprefix('\ufeff')
+        return parse_calendar(request.content), event_properties(cleaned)
+
+    parsed, incoming_properties = await asyncio.to_thread(_parse_incoming)
     if isinstance(request.target, NewSource):
         source = CalendarImportSource(name=request.target.name)
         session.add(source)
@@ -38,7 +43,6 @@ async def import_calendar(session: AsyncSession, request: ImportRequest) -> Impo
     ).where(CalendarImportSnapshot.id.in_(
         select(CalendarImportEvent.snapshot_id).where(CalendarImportEvent.source_id == source.id)
     )))).all()}
-    incoming_properties = event_properties(request.content.removeprefix('\ufeff'))
     previous_properties = {}
     created = updated = unchanged = 0
     for event in parsed.events:
@@ -64,6 +68,32 @@ async def import_calendar(session: AsyncSession, request: ImportRequest) -> Impo
         session.add(row)
     source.updated_at = utc_now()
     session.add(source)
+    await session.flush()
+
+    # Prune superseded snapshots not referenced by any active event (keep newest 2)
+    referenced_ids = set(
+        (
+            await session.exec(
+                select(CalendarImportEvent.snapshot_id).where(
+                    CalendarImportEvent.source_id == source.id
+                )
+            )
+        ).all()
+    )
+    all_snapshots = (
+        await session.exec(
+            select(CalendarImportSnapshot.id)
+            .where(CalendarImportSnapshot.source_id == source.id)
+            .order_by(CalendarImportSnapshot.imported_at.desc(), CalendarImportSnapshot.id.desc())
+        )
+    ).all()
+    keep_ids = set(all_snapshots[:2]) | referenced_ids
+    stale_ids = [sid for sid in all_snapshots if sid not in keep_ids]
+    if stale_ids:
+        await session.exec(
+            delete(CalendarImportSnapshot).where(CalendarImportSnapshot.id.in_(stale_ids))
+        )
+
     await session.commit()
     return ImportResult(source_id=source.id, created=created, updated=updated, unchanged=unchanged)
 

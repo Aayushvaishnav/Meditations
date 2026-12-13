@@ -12,7 +12,7 @@ from app.recurrence import WEEKDAY_MAP, next_occurrence, parse_rrule
 
 
 UNSUPPORTED = [
-    "", "garbage", "FREQ=MONTHLY", "FREQ=YEARLY", "FREQ=DAILY;COUNT=2",
+    "", "garbage", "FREQ=HOURLY", "FREQ=SECONDLY", "FREQ=DAILY;COUNT=2",
     "FREQ=WEEKLY;UNTIL=20261231T000000Z", "FREQ=DAILY;WKST=SU",
     "FREQ=DAILY;BYHOUR=9", "FREQ=WEEKLY;BYSETPOS=1", "FREQ=DAILY;X-FOO=1",
     "FREQ=DAILY;EXDATE=20261101", "FREQ=DAILY;RDATE=20261101",
@@ -76,7 +76,7 @@ def store_legacy_rule(client, task_id, rule):
     client.portal.call(write)
 
 
-@pytest.mark.parametrize("rule", ["FREQ=MONTHLY", "FREQ=DAILY;COUNT=2", ""])
+@pytest.mark.parametrize("rule", ["FREQ=HOURLY", "FREQ=DAILY;COUNT=2", ""])
 @pytest.mark.parametrize("resolution", ["clear", "replace"])
 def test_legacy_rules_remain_readable_but_require_explicit_completion_resolution(client, rule, resolution):
     task = client.post("/api/tasks", json={"title": "Legacy", "recurrence_rule": "FREQ=DAILY"}).json()

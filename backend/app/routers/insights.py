@@ -11,14 +11,16 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, Query
+from sqlalchemy import func, or_
 from sqlmodel import SQLModel, select
 
 from app.models import DailyScore, Habit, HabitLog, JournalEntry, MonthlySummary, WeeklySummary
 from app.routers.deps import SessionDep
 from app.routers.preferences import get_effective_target_hours
+from app.score_service import get_effective_timezone
 from app.scoring import compute_daily_score
-from app.telemetry import collect_daily_metrics
-from app.util import utc_now
+from app.telemetry import collect_daily_metrics_range
+from app.util import local_today, utc_now
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
 
@@ -77,37 +79,47 @@ def _streaks(completed_days: set[dt.date], today: dt.date) -> tuple[int, int]:
     return current, best
 
 
+_WHITESPACE_CHARS = " \t\n\r\u00a0"
+
+
 async def _journal_streaks(session: SessionDep, today: dt.date) -> tuple[int, int]:
-    rows = await session.stream(
-        select(JournalEntry.date, JournalEntry.raw_markdown, JournalEntry.mood, JournalEntry.energy)
-        .where(JournalEntry.date <= today)
-    )
-    journaled: set[dt.date] = set()
-    try:
-        async for day, markdown, mood, energy in rows:
-            if markdown.strip() or mood is not None or energy is not None:
-                journaled.add(day)
-    finally:
-        await rows.close()
-    return _streaks(journaled, today)
+    rows = (
+        await session.exec(
+            select(JournalEntry.date).where(
+                JournalEntry.date <= today,
+                or_(
+                    func.trim(JournalEntry.raw_markdown, _WHITESPACE_CHARS) != "",
+                    JournalEntry.mood.is_not(None),
+                    JournalEntry.energy.is_not(None),
+                ),
+            )
+        )
+    ).all()
+    return _streaks(set(rows), today)
 
 
 async def _habit_insights(session: SessionDep, today: dt.date) -> list[HabitInsight]:
     habits = (await session.exec(select(Habit).where(Habit.target_frequency == "daily"))).all()
+    if not habits:
+        return []
+    habit_ids = [h.id for h in habits]
+    log_rows = (
+        await session.exec(
+            select(HabitLog.habit_id, HabitLog.date).where(
+                HabitLog.habit_id.in_(habit_ids),
+                HabitLog.completed.is_(True),
+                HabitLog.date <= today,
+            )
+        )
+    ).all()
+    done_by_habit: dict[str, set[dt.date]] = {}
+    for hid, log_date in log_rows:
+        done_by_habit.setdefault(hid, set()).add(log_date)
+
     out: list[HabitInsight] = []
     month_ago = today - dt.timedelta(days=29)
     for habit in habits:
-        done = set(
-            (
-                await session.exec(
-                    select(HabitLog.date).where(
-                        HabitLog.habit_id == habit.id,
-                        HabitLog.completed.is_(True),
-                        HabitLog.date <= today,
-                    )
-                )
-            ).all()
-        )
+        done = done_by_habit.get(habit.id, set())
         streak, _ = _streaks(done, today)
         completed_30 = sum(day >= month_ago for day in done)
         out.append(
@@ -123,22 +135,31 @@ async def _habit_insights(session: SessionDep, today: dt.date) -> list[HabitInsi
 
 @router.get("", response_model=InsightsResponse)
 async def insights(session: SessionDep, days: int = Query(default=30, ge=14, le=90)):
-    today = utc_now().date()
+    tz_name = await get_effective_timezone(session)
+    today = local_today(tz_name, now=utc_now())
     start = today - dt.timedelta(days=days - 1)
     target_hours = await get_effective_target_hours(session)
 
-    series: list[InsightDay] = []
-    entries_by_date = {
-        e.date: e for e in (await session.exec(
-            select(JournalEntry).where(JournalEntry.date >= start, JournalEntry.date <= today)
-        )).all()
+    entry_rows = (
+        await session.exec(
+            select(JournalEntry.date, JournalEntry.mood, JournalEntry.energy).where(
+                JournalEntry.date >= start,
+                JournalEntry.date <= today,
+            )
+        )
+    ).all()
+    entries_by_date = {d: (mood, energy) for d, mood, energy in entry_rows}
+    scores_by_date = {
+        s.date: s
+        for s in (await session.exec(select(DailyScore).where(DailyScore.date >= start))).all()
     }
-    scores_by_date = {s.date: s for s in (await session.exec(select(DailyScore).where(DailyScore.date >= start))).all()}
+    metrics_by_date = await collect_daily_metrics_range(session, start, today, tz_name=tz_name)
 
+    series: list[InsightDay] = []
     for offset in range(days):
         day = start + dt.timedelta(days=offset)
-        entry = entries_by_date.get(day)
-        metrics = await collect_daily_metrics(session, day)
+        mood, energy = entries_by_date.get(day, (None, None))
+        metrics = metrics_by_date[day]
         stored = scores_by_date.get(day)
         score = stored.final_score if stored else compute_daily_score(metrics, target_hours=target_hours).weighted_score
         series.append(
@@ -150,8 +171,8 @@ async def insights(session: SessionDep, days: int = Query(default=30, ge=14, le=
                 deep_work_hours=metrics.deep_work_hours,
                 habits_completed=metrics.habits_completed,
                 habits_scheduled=metrics.habits_scheduled,
-                mood=entry.mood if entry else None,
-                energy=entry.energy if entry else None,
+                mood=mood,
+                energy=energy,
             )
         )
 

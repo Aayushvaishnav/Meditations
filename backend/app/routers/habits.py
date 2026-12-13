@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import select
 
 from app.models import Habit, HabitLog
@@ -41,6 +41,8 @@ async def list_logs(
     habit_id: str | None = None,
     from_date: date | None = None,
     to_date: date | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ):
     q = select(HabitLog)
     if on_date is not None:
@@ -52,7 +54,7 @@ async def list_logs(
             q = q.where(HabitLog.date <= to_date)
     if habit_id is not None:
         q = q.where(HabitLog.habit_id == habit_id)
-    return (await session.exec(q.order_by(HabitLog.date))).all()
+    return (await session.exec(q.order_by(HabitLog.date).limit(limit).offset(offset))).all()
 
 
 @router.put("/{habit_id}/logs", response_model=HabitLog)

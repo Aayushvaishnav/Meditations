@@ -46,6 +46,7 @@ async def lifespan(application: FastAPI):
     worker = None
     calendar_worker = None
     webhook_worker = None
+    backfill_worker = None
     try:
         await db.init_db()
         from app.calendar_sync.connections import require_verification_on_startup
@@ -56,8 +57,22 @@ async def lifespan(application: FastAPI):
             await require_verification_on_startup(session)
         from app import search
 
-        async with db.get_sessionmaker()() as session:
-            await search.backfill_missing(session)
+        async def _run_startup_backfill() -> None:
+            try:
+                async with db.get_sessionmaker()() as session:
+                    await search.backfill_missing(session)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — background backfill must not crash the server
+                pass
+
+        # In-memory StaticPool tests share a single connection; run backfill inline
+        # there to avoid concurrent connection contention, and in the background for file DBs.
+        if db._is_memory(str(db.get_engine().url)):
+            async with db.get_sessionmaker()() as session:
+                await search.backfill_missing(session)
+        else:
+            backfill_worker = asyncio.create_task(_run_startup_backfill())
         if get_app_settings().journal_scheduled_reviews:
             from app.review_scheduler import serve
 
@@ -78,7 +93,11 @@ async def lifespan(application: FastAPI):
         webhook_worker = asyncio.create_task(serve_webhooks(application.state.webhook_service))
         yield
     finally:
-        workers = [task for task in (worker, calendar_worker, webhook_worker) if task is not None]
+        workers = [
+            task
+            for task in (backfill_worker, worker, calendar_worker, webhook_worker)
+            if task is not None
+        ]
         for task in workers:
             task.cancel()
         try:

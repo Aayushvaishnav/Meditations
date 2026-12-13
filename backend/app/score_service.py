@@ -13,8 +13,21 @@ from app.scoring import (
     ScoreBreakdown,
     compute_daily_score,
 )
+from app.time_zones import zone_name
 
 TARGET_HOURS_KEY = "target_deep_work_hours"
+USER_TIMEZONE_KEY = "user_timezone"
+DEFAULT_USER_TIMEZONE = "UTC"
+
+
+async def get_effective_timezone(session: AsyncSession) -> str:
+    row = await session.get(AppSetting, USER_TIMEZONE_KEY)
+    if row is not None:
+        try:
+            return zone_name(row.value)
+        except ValueError:
+            pass
+    return DEFAULT_USER_TIMEZONE
 
 
 async def get_effective_target_hours(session: AsyncSession) -> float:

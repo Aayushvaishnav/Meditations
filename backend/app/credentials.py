@@ -14,6 +14,8 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.util import await_uninterruptible
+
 
 class CredentialStoreError(Exception):
     """Credential storage is unavailable or its data is invalid."""
@@ -86,20 +88,9 @@ T = TypeVar("T")
 
 
 async def _run(operation: Callable[[], T]) -> T:
-    worker = asyncio.create_task(asyncio.to_thread(operation))
     try:
-        return await asyncio.shield(worker)
+        return await await_uninterruptible(asyncio.to_thread(operation))
     except asyncio.CancelledError:
-        # Threads cannot be cancelled; drain before lifecycle cleanup proceeds
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
-        if not worker.cancelled():
-            worker.exception()
         raise
     except Exception:
         raise CredentialStoreError("OS credential operation failed") from None

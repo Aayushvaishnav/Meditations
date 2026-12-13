@@ -56,5 +56,5 @@ class EventInventory(BaseModel):
 
 class SnapshotInventory(BaseModel):
     id: str
-    content: str
+    content: str | None = None
     imported_at: str

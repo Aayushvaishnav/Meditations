@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date as Date, datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import text, or_
 from sqlmodel import func, select
 
@@ -67,6 +67,8 @@ async def list_tasks(
     due_after: datetime | None = None,
     overdue: bool = False,
     as_of_date: Date | None = None,
+    include_completed_before: datetime | None = None,
+    limit: int | None = Query(default=None, ge=1, le=2000),
 ):
     q = select(Task)
     if list_id is not None:
@@ -89,7 +91,18 @@ async def list_tasks(
             or_(Task.due_date < now, Task.deadline_date < (as_of_date or now.date())),
             Task.status.in_(["todo", "in_progress"]),
         )
+    if include_completed_before is not None:
+        cutoff = normalize_dt(include_completed_before)
+        q = q.where(
+            or_(
+                Task.status != "completed",
+                Task.completed_at.is_(None),
+                Task.completed_at >= cutoff,
+            )
+        )
     q = q.order_by(Task.order_index, Task.created_at)
+    if limit is not None:
+        q = q.limit(limit)
     return (await session.exec(q)).all()
 
 

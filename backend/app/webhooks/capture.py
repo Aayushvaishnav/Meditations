@@ -3,9 +3,19 @@
 import json
 from typing import Any
 from datetime import date, datetime
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import Session
+
+_enabled_webhooks_cache: WeakKeyDictionary[object, bool] = WeakKeyDictionary()
+
+
+def invalidate_webhook_cache(engine: object | None = None) -> None:
+    if engine is None:
+        _enabled_webhooks_cache.clear()
+    else:
+        _enabled_webhooks_cache.pop(engine, None)
 
 from app.models import (
     Task,
@@ -99,7 +109,13 @@ def enqueue(
 @event.listens_for(Session, "before_flush")
 def capture(session: Session, flush_context: Any, instances: Any) -> None:
     changed = list(session.new | session.dirty | session.deleted)
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    if any(isinstance(obj, WebhookEndpoint) for obj in changed):
+        invalidate_webhook_cache(engine)
     if not any(isinstance(obj, (Task, TimeBlock)) for obj in changed):
+        return
+    if engine is not None and _enabled_webhooks_cache.get(engine) is False:
         return
     if not inspect(session.connection()).has_table("webhook_endpoints"):
         return
@@ -108,6 +124,13 @@ def capture(session: Session, flush_context: Any, instances: Any) -> None:
     endpoints = session.scalars(
         select(WebhookEndpoint).where(WebhookEndpoint.enabled == True)
     ).all()
+    if engine is not None:
+        try:
+            _enabled_webhooks_cache[engine] = bool(endpoints)
+        except TypeError:
+            pass
+    if not endpoints:
+        return
     # Include database-cascaded block deletions from recursive task deletion
     deleted_tasks = {obj.id: obj for obj in session.deleted if isinstance(obj, Task)}
     frontier = set(deleted_tasks)

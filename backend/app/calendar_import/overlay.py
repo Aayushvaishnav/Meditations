@@ -1,4 +1,5 @@
 """Read-only standalone projections; recurrence and durations stay opaque."""
+import asyncio
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -116,42 +117,47 @@ async def overlay(session: AsyncSession, source_id: str, start: date | None = No
         ))
     )).all()}
     if start is not None:
-        items, unplaced = project([
+        projected_rows = [
             (dict(source_id=source_id, id=row.id, uid=row.uid, summary=row.summary, status=row.status),
              snapshots[row.snapshot_id].content, row.component_index) for row in rows
-        ], start, end)
+        ]
+        items, unplaced = await asyncio.to_thread(project, projected_rows, start, end)
         return CalendarOverlay(source_id=source_id, items=items, unplaced=unplaced)
-    parsed_snapshots = {}
-    series = {row.uid for row in rows if row.has_recurrence or row.recurrence_kind != 'master'}
-    result = CalendarOverlay(source_id=source_id, items=[], unplaced=[])
-    for row in rows:
-        common = dict(source_id=source_id, id=row.id, uid=row.uid, summary=row.summary, status=row.status)
-        try:
-            if row.status.upper() == 'CANCELLED':
-                raise ProjectionError('cancelled')
-            if row.uid in series:
-                raise ProjectionError('recurrence')
-            if row.snapshot_id not in parsed_snapshots:
-                snapshot = snapshots[row.snapshot_id]
-                calendar = Calendar.from_ical(snapshot.context)
-                zones = {
-                    str(zone['TZID']): zone.to_tz(lookup_tzid=False)
-                    for zone in calendar.subcomponents if zone.name == 'VTIMEZONE'
-                }
-                # Serialization can erase TZID; resolve original snapshot clock properties
-                raw_events = event_properties(snapshot.content.removeprefix('\ufeff'))
-                parsed_snapshots[row.snapshot_id] = (zones, raw_events)
-            zones, raw_events = parsed_snapshots[row.snapshot_id]
-            component_calendar = Calendar.from_ical(
-                'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + row.component + 'END:VCALENDAR\r\n')
-            component = component_calendar.subcomponents[0]
-            if component.errors:
-                raise ProjectionError('invalid_component')
-            if any(key in component for key in ('RRULE', 'RDATE', 'EXRULE', 'EXDATE', 'RECURRENCE-ID')):
-                raise ProjectionError('recurrence')
-            result.items.append(PlacedEvent(**common, interval=_interval(component, raw_events[row.component_index], zones)))
-        except ProjectionError as exc:
-            result.unplaced.append(UnplacedEvent(**common, reason=str(exc)))
-        except (ValueError, TypeError, KeyError, StopIteration, OverflowError):
-            result.unplaced.append(UnplacedEvent(**common, reason='invalid_component'))
-    return result
+
+    def _project_static() -> CalendarOverlay:
+        parsed_snapshots = {}
+        series = {row.uid for row in rows if row.has_recurrence or row.recurrence_kind != 'master'}
+        result = CalendarOverlay(source_id=source_id, items=[], unplaced=[])
+        for row in rows:
+            common = dict(source_id=source_id, id=row.id, uid=row.uid, summary=row.summary, status=row.status)
+            try:
+                if row.status.upper() == 'CANCELLED':
+                    raise ProjectionError('cancelled')
+                if row.uid in series:
+                    raise ProjectionError('recurrence')
+                if row.snapshot_id not in parsed_snapshots:
+                    snapshot = snapshots[row.snapshot_id]
+                    calendar = Calendar.from_ical(snapshot.context)
+                    zones = {
+                        str(zone['TZID']): zone.to_tz(lookup_tzid=False)
+                        for zone in calendar.subcomponents if zone.name == 'VTIMEZONE'
+                    }
+                    # Serialization can erase TZID; resolve original snapshot clock properties
+                    raw_events = event_properties(snapshot.content.removeprefix('\ufeff'))
+                    parsed_snapshots[row.snapshot_id] = (zones, raw_events)
+                zones, raw_events = parsed_snapshots[row.snapshot_id]
+                component_calendar = Calendar.from_ical(
+                    'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n' + row.component + 'END:VCALENDAR\r\n')
+                component = component_calendar.subcomponents[0]
+                if component.errors:
+                    raise ProjectionError('invalid_component')
+                if any(key in component for key in ('RRULE', 'RDATE', 'EXRULE', 'EXDATE', 'RECURRENCE-ID')):
+                    raise ProjectionError('recurrence')
+                result.items.append(PlacedEvent(**common, interval=_interval(component, raw_events[row.component_index], zones)))
+            except ProjectionError as exc:
+                result.unplaced.append(UnplacedEvent(**common, reason=str(exc)))
+            except (ValueError, TypeError, KeyError, StopIteration, OverflowError):
+                result.unplaced.append(UnplacedEvent(**common, reason='invalid_component'))
+        return result
+
+    return await asyncio.to_thread(_project_static)

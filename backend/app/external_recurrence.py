@@ -25,6 +25,7 @@ def project(rows, start, end):
     from app.calendar_import.overlay import ProjectionError, _interval, _value
     groups = {}
     output, failures = [], []
+    parsed_calendars: dict[str, tuple[Calendar, dict, list]] = {}
     for common, content, index in rows:
         groups.setdefault(common['uid'], []).append((common, content, index))
     for entries in groups.values():
@@ -32,10 +33,17 @@ def project(rows, start, end):
         try:
             parsed = []
             for common, content, index in entries:
-                cal = Calendar.from_ical(content.removeprefix('\ufeff'))
-                zones = {str(z['TZID']): z.to_tz(lookup_tzid=False)
-                         for z in cal.subcomponents if z.name == 'VTIMEZONE'}
-                raw = event_properties(content.removeprefix('\ufeff'))[index]
+                cached = parsed_calendars.get(content)
+                if cached is None:
+                    cleaned = content.removeprefix('\ufeff')
+                    cal = Calendar.from_ical(cleaned)
+                    zones = {str(z['TZID']): z.to_tz(lookup_tzid=False)
+                             for z in cal.subcomponents if z.name == 'VTIMEZONE'}
+                    raw_all = event_properties(cleaned)
+                    cached = (cal, zones, raw_all)
+                    parsed_calendars[content] = cached
+                cal, zones, raw_all = cached
+                raw = raw_all[index]
                 comp = cal.subcomponents[index]
                 if comp.errors:
                     raise ProjectionError('invalid_component')

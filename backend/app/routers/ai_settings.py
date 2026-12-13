@@ -5,6 +5,7 @@ import datetime as dt
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from sqlalchemy import func
 from sqlmodel import SQLModel, select
 
 from app.ai_factory import (
@@ -159,18 +160,31 @@ class UsageView(SQLModel):
 async def get_usage(session: SessionDep, days: int = Query(default=7, ge=1, le=90)):
     since = utc_now() - dt.timedelta(days=days)
     rows = (
-        await session.exec(select(AiUsage).where(AiUsage.ts >= since).order_by(AiUsage.ts))
+        await session.exec(
+            select(
+                AiUsage.agent,
+                func.count(AiUsage.id),
+                func.coalesce(func.sum(AiUsage.input_tokens), 0),
+                func.coalesce(func.sum(AiUsage.output_tokens), 0),
+            )
+            .where(AiUsage.ts >= since)
+            .group_by(AiUsage.agent)
+            .order_by(AiUsage.agent)
+        )
     ).all()
-    per_agent: dict[str, UsageByAgent] = {}
-    for r in rows:
-        agg = per_agent.setdefault(r.agent, UsageByAgent(agent=r.agent, calls=0, input_tokens=0, output_tokens=0))
-        agg.calls += 1
-        agg.input_tokens += r.input_tokens
-        agg.output_tokens += r.output_tokens
+    by_agent = [
+        UsageByAgent(
+            agent=agent,
+            calls=int(calls),
+            input_tokens=int(in_tok),
+            output_tokens=int(out_tok),
+        )
+        for agent, calls, in_tok, out_tok in rows
+    ]
     return UsageView(
         days=days,
-        calls=len(rows),
-        input_tokens=sum(r.input_tokens for r in rows),
-        output_tokens=sum(r.output_tokens for r in rows),
-        by_agent=list(per_agent.values()),
+        calls=sum(a.calls for a in by_agent),
+        input_tokens=sum(a.input_tokens for a in by_agent),
+        output_tokens=sum(a.output_tokens for a in by_agent),
+        by_agent=by_agent,
     )

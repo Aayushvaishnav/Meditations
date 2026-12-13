@@ -1,6 +1,6 @@
 """Local opaque calendar imports; never connected to scheduling or sync."""
 from datetime import date
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from sqlmodel import select
 
 from app.calendar_import import service
@@ -38,12 +38,29 @@ async def events(source_id: str, session: SessionDep):
 
 
 @router.get('/{source_id}/snapshots', response_model=list[SnapshotInventory])
-async def snapshots(source_id: str, session: SessionDep):
+async def snapshots(
+    source_id: str,
+    session: SessionDep,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    include_content: bool = True,
+):
     await service.require_source(session, source_id)
-    rows = (await session.exec(select(CalendarImportSnapshot).where(
-        CalendarImportSnapshot.source_id == source_id
-    ).order_by(CalendarImportSnapshot.imported_at, CalendarImportSnapshot.id))).all()
-    return [SnapshotInventory(id=row.id, content=row.content, imported_at=row.imported_at.isoformat()) for row in rows]
+    rows = (await session.exec(
+        select(CalendarImportSnapshot)
+        .where(CalendarImportSnapshot.source_id == source_id)
+        .order_by(CalendarImportSnapshot.imported_at, CalendarImportSnapshot.id)
+        .limit(limit)
+        .offset(offset)
+    )).all()
+    return [
+        SnapshotInventory(
+            id=row.id,
+            content=row.content if include_content else None,
+            imported_at=row.imported_at.isoformat(),
+        )
+        for row in rows
+    ]
 
 
 @router.delete('/{source_id}', status_code=204)

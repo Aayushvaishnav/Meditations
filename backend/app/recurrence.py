@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import re
 from typing import Annotated, TypedDict
@@ -35,7 +36,7 @@ def parse_rrule(rule: str) -> ParsedRule | None:
         parts[key] = value
 
     freq = parts.get("FREQ")
-    if freq not in ("DAILY", "WEEKLY"):
+    if freq not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
         return None
     interval_text = parts.get("INTERVAL", "1")
     if re.fullmatch(r"[0-9]+", interval_text) is None:
@@ -60,14 +61,24 @@ def parse_rrule(rule: str) -> ParsedRule | None:
 def validate_task_rule(rule: str) -> str:
     if parse_rrule(rule) is None:
         raise TaskRecurrenceError(
-            "Unsupported task recurrence; use DAILY or WEEKLY, a positive INTERVAL, "
-            "and optional weekly BYDAY. Clear or replace unsupported stored rules "
-            "before completion."
+            "Unsupported task recurrence; use DAILY, WEEKLY, MONTHLY, or YEARLY, "
+            "a positive INTERVAL, and optional weekly BYDAY. Clear or replace "
+            "unsupported stored rules before completion."
         )
     return rule
 
 
 TaskRule = Annotated[str, AfterValidator(validate_task_rule)]
+
+
+def _add_months_clamped(base: dt.date, months: int) -> dt.date | None:
+    total_months = (base.year - 1) * 12 + (base.month - 1) + months
+    year = total_months // 12 + 1
+    month = total_months % 12 + 1
+    if year > dt.date.max.year:
+        return None
+    day = min(base.day, calendar.monthrange(year, month)[1])
+    return dt.date(year, month, day)
 
 
 def next_occurrence(rule: str, after: dt.datetime) -> dt.datetime | None:
@@ -76,7 +87,14 @@ def next_occurrence(rule: str, after: dt.datetime) -> dt.datetime | None:
     if parsed is None:
         return None
     base = after.date()
-    if parsed["freq"] == "DAILY":
+    freq = parsed["freq"]
+    if freq == "MONTHLY":
+        next_date = _add_months_clamped(base, parsed["interval"])
+        return dt.datetime.combine(next_date, after.timetz()) if next_date is not None else None
+    if freq == "YEARLY":
+        next_date = _add_months_clamped(base, parsed["interval"] * 12)
+        return dt.datetime.combine(next_date, after.timetz()) if next_date is not None else None
+    if freq == "DAILY":
         offset = parsed["interval"]
     else:
         weekday = base.weekday()

@@ -17,7 +17,13 @@ from app.review_scheduler import (
     get_scheduled_reviews_enabled,
 )
 from app.routers.deps import SessionDep
-from app.score_service import TARGET_HOURS_KEY, get_effective_target_hours
+from app.score_service import (
+    TARGET_HOURS_KEY,
+    USER_TIMEZONE_KEY,
+    get_effective_target_hours,
+    get_effective_timezone,
+)
+from app.time_zones import ZoneName
 from app.util import utc_now
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -66,6 +72,7 @@ class AppPrefs(SQLModel):
     """Deep-work hours target feeds the deterministic score (plan §3.4)."""
 
     target_deep_work_hours: float
+    user_timezone: str = "UTC"
     scheduled_reviews_enabled: bool = False
     review_max_lookback_days: int = 7
     pending_review_jobs: int = 0
@@ -85,6 +92,7 @@ async def _upsert_setting(session: SessionDep, key: str, value: str) -> None:
 async def get_prefs(session: SessionDep):
     return AppPrefs(
         target_deep_work_hours=await get_effective_target_hours(session),
+        user_timezone=await get_effective_timezone(session),
         scheduled_reviews_enabled=await get_scheduled_reviews_enabled(session),
         review_max_lookback_days=await get_review_max_lookback_days(session),
         pending_review_jobs=await count_pending_review_jobs(session),
@@ -93,6 +101,7 @@ async def get_prefs(session: SessionDep):
 
 class AppPrefsUpdate(BaseModel):
     target_deep_work_hours: float | None = Field(default=None, gt=0, le=16)
+    user_timezone: ZoneName | None = None
     scheduled_reviews_enabled: bool | None = None
     review_max_lookback_days: int | None = Field(default=None, ge=1, le=365)
 
@@ -102,6 +111,9 @@ async def set_prefs(payload: AppPrefsUpdate, session: SessionDep):
     changed = False
     if payload.target_deep_work_hours is not None:
         await _upsert_setting(session, TARGET_HOURS_KEY, str(payload.target_deep_work_hours))
+        changed = True
+    if payload.user_timezone is not None:
+        await _upsert_setting(session, USER_TIMEZONE_KEY, payload.user_timezone)
         changed = True
     if payload.scheduled_reviews_enabled is not None:
         await _upsert_setting(

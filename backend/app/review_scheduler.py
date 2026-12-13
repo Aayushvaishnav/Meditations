@@ -21,7 +21,8 @@ from app.models import (
     ReviewJob,
     WeeklySummary,
 )
-from app.util import monday_of, utc_now
+from app.score_service import get_effective_timezone
+from app.util import local_today, monday_of, utc_now
 
 logger = logging.getLogger(__name__)
 ReviewKind = Literal["daily", "weekly", "monthly"]
@@ -215,10 +216,11 @@ async def serve(sessions: async_sessionmaker[AsyncSession]) -> None:
             async with sessions() as session:
                 enabled = await get_scheduled_reviews_enabled(session)
                 lookback_days = await get_review_max_lookback_days(session)
+                tz_name = await get_effective_timezone(session)
             if enabled:
                 await run_due(
                     sessions,
-                    utc_now().date(),
+                    local_today(tz_name, now=utc_now()),
                     max_lookback_days=lookback_days,
                     max_jobs_per_pass=DEFAULT_MAX_JOBS_PER_PASS,
                 )

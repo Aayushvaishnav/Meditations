@@ -55,6 +55,7 @@ class Task(TaskFields, table=True):
     __tablename__ = "tasks"
     __table_args__ = (
         Index("uq_task_recurrence_occurrence", "recurrence_series_id", "recurrence_occurrence", unique=True),
+        Index("ix_tasks_created_at", "created_at"),
         CheckConstraint("importance IN ('unassigned', 'important', 'not_important')", name="ck_task_importance"),
         CheckConstraint("urgency IN ('unassigned', 'urgent', 'not_urgent')", name="ck_task_urgency"),
         CheckConstraint("due_date IS NULL OR deadline_date IS NULL", name="ck_task_deadline_exclusive"),
@@ -407,6 +408,9 @@ class WebhookVersion(SQLModel, table=True):
 
 class WebhookDelivery(SQLModel, table=True):
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_due", "state", "next_attempt_at"),
+    )
     id: str = Field(default_factory=new_id, primary_key=True)
     endpoint_id: str = Field(foreign_key="webhook_endpoints.id", ondelete="CASCADE", index=True)
     event_id: str

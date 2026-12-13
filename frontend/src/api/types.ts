@@ -170,6 +170,7 @@ export interface AIConnectionTest {
 
 export interface AppPrefs {
   target_deep_work_hours: number
+  user_timezone?: string
   scheduled_reviews_enabled?: boolean
   review_max_lookback_days?: number
   pending_review_jobs?: number
