@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
+import { useState } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
+import { toast } from "sonner"
 import type { Task } from "@/api/types"
 import { useUi } from "@/stores/ui"
 import { TasksView } from "./tasks-view"
 import { MatrixSection } from "./matrix-section"
 
-const state = vi.hoisted(() => ({ tasks: [] as Task[], mutate: vi.fn(), mutateAsync: vi.fn() }))
+const state = vi.hoisted(() => ({ tasks: [] as Task[], mutate: vi.fn(), mutateAsync: vi.fn(), calendarMounts: 0 }))
+vi.mock("sonner", () => ({ toast: { info: vi.fn(), error: vi.fn(), success: vi.fn() } }))
 vi.mock("@/hooks/api", () => ({
   useTasks: () => ({ data: state.tasks, isLoading: false, isError: false }),
   useLists: () => ({ data: [] }),
@@ -19,7 +22,16 @@ vi.mock("@/hooks/api", () => ({
 vi.mock("@/components/header", () => ({ Header: () => null }))
 vi.mock("@/components/quick-add", () => ({ QuickAdd: () => null }))
 vi.mock("@/components/briefing-card", () => ({ BriefingCard: () => null }))
-vi.mock("@/components/calendar-view", () => ({ CalendarView: () => <div>Calendar content</div> }))
+vi.mock("@/components/calendar-view", () => ({
+  CalendarView: () => {
+    const [note, setNote] = useState("initial")
+    const [mounted] = useState(() => ++state.calendarMounts)
+    return <div>
+      <span>Calendar content #{mounted}</span>
+      <button type="button" onClick={() => setNote("edited")}>Calendar note: {note}</button>
+    </div>
+  },
+}))
 
 function task(id: string, patch: Partial<Task> = {}): Task {
   return { id, title: id, description: null, list_id: "work", parent_id: null,
@@ -47,6 +59,8 @@ beforeEach(() => {
   state.tasks = [task("Parent"), task("Child", { parent_id: "Parent" })]
   state.mutate.mockReset()
   state.mutateAsync.mockReset().mockResolvedValue(undefined)
+  state.calendarMounts = 0
+  vi.mocked(toast.info).mockReset()
   useUi.setState({ view: "list", scope: { kind: "list", id: "work" }, search: "" })
 })
 afterEach(() => { cleanup(); useUi.setState(useUi.getInitialState()); localStorage.clear() })
@@ -117,7 +131,7 @@ it("uses the same independent selection controls in Matrix and only selects acti
 it("does not offer bulk selection in Calendar", async () => {
   useUi.setState({ view: "calendar" })
   await mount()
-  expect(await screen.findByText("Calendar content")).toBeTruthy()
+  expect(await screen.findByText(/Calendar content/)).toBeTruthy()
   expect(screen.queryByRole("button", { name: "Select tasks" })).toBeNull()
   expect(selectableTitles()).toEqual([])
 })
@@ -140,4 +154,32 @@ it.each(["scope", "search", "view", "section"] as const)("stops unsent bulk edit
   })
   await act(async () => resolve())
   expect(state.mutateAsync).toHaveBeenCalledTimes(1)
+  expect(toast.info).toHaveBeenCalledWith("Bulk changes stopped after navigation. Updates already sent may still finish.")
+})
+
+it("keeps expanded subtasks and calendar state mounted across search keystrokes while clearing bulk selection", async () => {
+  state.tasks = [task("Parent"), task("Parent child", { parent_id: "Parent" })]
+  await mount()
+  fireEvent.click(screen.getByRole("button", { name: "Expand subtasks" }))
+  expect(screen.getByRole("button", { name: "Collapse subtasks" })).toBeTruthy()
+  expect(screen.getByText("Parent child")).toBeTruthy()
+
+  startSelection()
+  fireEvent.click(selection("Parent"))
+  expect(screen.getByText("1 selected")).toBeTruthy()
+
+  act(() => useUi.setState({ search: "Parent" }))
+  expect(screen.queryByRole("region", { name: "Bulk task actions" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Collapse subtasks" })).toBeTruthy()
+  expect(screen.getByText("Parent child")).toBeTruthy()
+
+  act(() => useUi.setState({ view: "calendar", search: "" }))
+  expect(await screen.findByText("Calendar content #1")).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Calendar note: initial" }))
+  expect(screen.getByRole("button", { name: "Calendar note: edited" })).toBeTruthy()
+
+  act(() => useUi.setState({ search: "Parent" }))
+  expect(screen.getByText("Calendar content #1")).toBeTruthy()
+  expect(screen.getByRole("button", { name: "Calendar note: edited" })).toBeTruthy()
+  expect(state.calendarMounts).toBe(1)
 })

@@ -61,7 +61,8 @@ export PATH="$SR/usr/bin:$PATH"
 export PKG_CONFIG_PATH="$SR/usr/lib64/pkgconfig:$SR/usr/share/pkgconfig"
 export LD_LIBRARY_PATH="$SR/usr/lib64"
 export APPIMAGE_EXTRACT_AND_RUN=1
-export OUTPUT="$APPPARENT/Meditations_0.1.0_amd64.AppImage"
+VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$BASE/../frontend/src-tauri/tauri.conf.json")"
+export OUTPUT="$APPPARENT/Meditations_${VERSION}_amd64.AppImage"
 export ARCH=x86_64
 "$CACHE/linuxdeploy-x86_64.AppImage" --appimage-extract-and-run --verbosity 1 \
   --appdir "$APPDIR" --plugin gtk --output appimage

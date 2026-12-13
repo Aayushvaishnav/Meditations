@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.webhooks import capture as webhook_capture
 from app.webhooks.router import router as webhook_router
@@ -86,6 +90,24 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(title="Journal API", version="0.1.0", lifespan=lifespan)
+
+
+def _sanitize_json_value(value: object) -> object:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_exception_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"detail": _sanitize_json_value(jsonable_encoder(exc.errors()))},
+    )
 
 app.add_middleware(
     CORSMiddleware,

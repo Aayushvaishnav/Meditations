@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date as Date, datetime
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import text, or_
 from sqlmodel import func, select
 

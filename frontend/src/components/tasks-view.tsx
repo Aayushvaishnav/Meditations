@@ -28,7 +28,7 @@ export function TasksView() {
         {view === "list" && !query.isError && scope.kind === "smart" && scope.id === "today" && <BriefingCard />}
         <TaskQueryBoundary query={query} loading={view === "board" ? <KanbanSkeleton /> : <TaskListSkeleton />}>
           {tasks => (
-            <BulkTasksProvider key={JSON.stringify([view, scope, search])} tasks={tasks} lists={lists.data ?? []}
+            <BulkTasksProvider resetKey={JSON.stringify([view, scope, search])} tasks={tasks} lists={lists.data ?? []}
               eligible={view === "calendar" ? [] : view === "board"
                 ? boardColumns(selectBoardTasks(tasks, scope, search)).flatMap(column => column.tasks)
                 : taskSections(tasks, scope, search).selectable}>

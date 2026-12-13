@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 
-@pytest.mark.parametrize("field", ["title", "priority", "status", "tags"])
+@pytest.mark.parametrize("field", ["title", "priority", "status", "tags", "order_index"])
 def test_required_task_fields_reject_explicit_null_without_changes(client, field):
     original = client.post("/api/tasks", json={
         "title": "Keep original", "priority": 2, "status": "in_progress",
@@ -53,3 +53,39 @@ def test_task_patch_preserves_omitted_fields_and_allows_clearing(client):
     assert response.status_code == 200
     assert response.json()["priority"] == 0
     assert client.get(url).json()["priority"] == 0
+
+
+def test_patch_task_order_index_persists(client):
+    first = client.post("/api/tasks", json={"title": "First"}).json()
+    second = client.post("/api/tasks", json={"title": "Second"}).json()
+    assert first["order_index"] < second["order_index"]
+
+    new_order = first["order_index"] - 500.0
+    response = client.patch(f"/api/tasks/{second['id']}", json={"order_index": new_order})
+    assert response.status_code == 200
+    assert response.json()["order_index"] == new_order
+    assert client.get(f"/api/tasks/{second['id']}").json()["order_index"] == new_order
+
+    listed = client.get("/api/tasks").json()
+    assert [t["id"] for t in listed] == [second["id"], first["id"]]
+
+
+@pytest.mark.parametrize("raw_body", [
+    '{"order_index": null}',
+    '{"order_index": NaN}',
+    '{"order_index": Infinity}',
+    '{"order_index": -Infinity}',
+    '{"order_index": "NaN"}',
+    '{"order_index": "inf"}',
+])
+def test_patch_task_order_index_rejects_null_and_nan(client, raw_body):
+    original = client.post("/api/tasks", json={"title": "Finite order"}).json()
+
+    response = client.patch(
+        f"/api/tasks/{original['id']}",
+        content=raw_body,
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert client.get(f"/api/tasks/{original['id']}").json() == original

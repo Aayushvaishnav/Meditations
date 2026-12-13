@@ -6,6 +6,7 @@ import { useResumeCalendarReconciliation } from "@/hooks/api"
 import { THEMES, useUi } from "@/stores/ui"
 import { lazy, Suspense, useEffect } from "react"
 import { SectionLoading } from "@/components/section-loading"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { TasksView } from "@/components/tasks-view"
 
 const MatrixSection = lazy(() => import("@/components/matrix-section").then((m) => ({ default: m.MatrixSection })))
@@ -33,21 +34,23 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <div className="flex h-dvh flex-col overflow-hidden text-foreground md:flex-row">
         <Sidebar />
-        <Suspense key={section} fallback={<SectionLoading section={section} />}>
-          {section === "journal" ? (
-            <JournalView />
-          ) : section === "second_brain" ? (
-            <SecondBrain />
-          ) : section === "insights" ? (
-            <InsightsView />
-          ) : section === "settings" ? (
-            <SettingsView />
-          ) : section === "matrix" ? (
-            <MatrixSection />
-          ) : (
-            <TasksView />
-          )}
-        </Suspense>
+        <ErrorBoundary key={section} scope="section">
+          <Suspense key={section} fallback={<SectionLoading section={section} />}>
+            {section === "journal" ? (
+              <JournalView />
+            ) : section === "second_brain" ? (
+              <SecondBrain />
+            ) : section === "insights" ? (
+              <InsightsView />
+            ) : section === "settings" ? (
+              <SettingsView />
+            ) : section === "matrix" ? (
+              <MatrixSection />
+            ) : (
+              <TasksView />
+            )}
+          </Suspense>
+        </ErrorBoundary>
         <FocusTimer />
         <CommandPalette />
       </div>

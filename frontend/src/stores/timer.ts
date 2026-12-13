@@ -52,7 +52,7 @@ export const useFocusTimer = create<FocusTimerState>()(
       workMinutes: 25,
       breakMinutes: 5,
       taskId: null,
-      open: true,
+      open: false,
       setMode: (mode) => {
         if (mode === get().mode) return
         get().reset()

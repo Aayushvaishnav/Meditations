@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button"
 import { SearchX } from "lucide-react"
 import { boardColumns, selectBoardTasks } from "@/lib/board"
 import { useUi, type Scope } from "@/stores/ui"
-import type { Task, TaskStatus } from "@/api/types"
+import type { Task, TaskStatus, TaskUpdatePayload } from "@/api/types"
 import { deadlineCutoff, formatDeadline } from "@/lib/task-deadlines"
 import { useUpdateTask } from "@/hooks/api"
 import { useDeadlinePassed } from "@/hooks/use-deadline-passed"
@@ -169,7 +169,7 @@ export function KanbanBoard({ tasks, scope, search = "" }: { tasks: Task[]; scop
     const next = columnTasks[index]
     const order = prev && next ? (prev.order_index + next.order_index) / 2 : prev ? prev.order_index + 1000 : next ? next.order_index - 1000 : 1000
 
-    const patch: Partial<Task> = { order_index: order }
+    const patch: TaskUpdatePayload = { order_index: order }
     if (activeTask.status !== targetStatus) patch.status = targetStatus
     updateTask.mutate({ id: activeTask.id, patch })
   }

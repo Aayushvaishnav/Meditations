@@ -58,6 +58,23 @@ export interface TaskInput {
   tags?: string[]
 }
 
+export interface TaskUpdatePayload {
+  title?: string
+  description?: string | null
+  priority?: Priority
+  importance?: TaskImportance
+  urgency?: TaskUrgency
+  status?: TaskStatus
+  deadline?: TaskDeadline
+  due_date?: string | null
+  estimated_minutes?: number | null
+  recurrence_rule?: string | null
+  tags?: string[]
+  list_id?: string | null
+  parent_id?: string | null
+  order_index?: number
+}
+
 export type TimeBlockInput =
   | { kind: "timed"; task_id: string; start_at: string; end_at: string; timezone?: string }
   | { kind: "all_day"; task_id: string; start_date: string; end_date: string } // exclusive end

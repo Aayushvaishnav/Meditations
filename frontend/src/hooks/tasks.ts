@@ -5,7 +5,7 @@ import { deadlineFromLegacy } from "@/lib/task-deadlines"
 import { beginTaskChange, rollbackTaskChange, settleTaskChange, invalidateTasks, reconcileTasks, withoutTaskTree } from "./task-cache"
 import { qk } from "./query-keys"
 import { invalidateTelemetry } from "./invalidation"
-import type { Task, TaskInput, TaskList, TimeBlock, TimeBlockInput } from "@/api/types"
+import type { Task, TaskInput, TaskList, TaskUpdatePayload, TimeBlock, TimeBlockInput } from "@/api/types"
 
 export function useTasks() {
   const qc = useQueryClient()
@@ -91,7 +91,7 @@ export function useCreateTask() {
 export function useUpdateTask() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Partial<Task> }) =>
+    mutationFn: ({ id, patch }: { id: string; patch: TaskUpdatePayload }) =>
       api.patch<Task>(`/tasks/${id}`, patch),
     onMutate: async ({ id, patch }) => {
       const extras: Partial<Task> = {}

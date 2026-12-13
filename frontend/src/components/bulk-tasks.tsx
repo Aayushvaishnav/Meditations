@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import type { Task, TaskList, TaskStatus } from "@/api/types"
@@ -10,12 +10,55 @@ import { bulkTaskPatch, describeBulkAction, selectableTasks, type BulkTaskAction
 type Failure = { id: string; title: string; message: string }
 type Confirmation = { action: BulkTaskAction; ids: string[]; recurring: boolean }
 
-export function BulkTasksProvider({ tasks, eligible, lists, children }: {
-  tasks: Task[]; eligible: Task[]; lists: TaskList[]; children: ReactNode
+const EMPTY_SELECTION = new Set<string>()
+
+type BulkState = {
+  resetKey: string | undefined
+  active: boolean
+  selected: Set<string>
+  pending: boolean
+}
+
+export function BulkTasksProvider({ tasks, eligible, lists, resetKey, children }: {
+  tasks: Task[]; eligible: Task[]; lists: TaskList[]; resetKey?: string; children: ReactNode
 }) {
-  const [active, setActive] = useState(false)
-  const [selected, setSelected] = useState(new Set<string>())
-  const [pending, setPending] = useState(false)
+  const [state, setState] = useState<BulkState>(() => ({
+    resetKey,
+    active: false,
+    selected: new Set<string>(),
+    pending: false,
+  }))
+
+  if (state.resetKey !== resetKey) {
+    setState({ resetKey, active: false, selected: new Set<string>(), pending: false })
+  }
+
+  const active = state.resetKey === resetKey ? state.active : false
+  const selected = state.resetKey === resetKey ? state.selected : EMPTY_SELECTION
+  const pending = state.resetKey === resetKey ? state.pending : false
+
+  const setActive = useCallback((value: boolean) => {
+    setState(previous => {
+      const base = previous.resetKey === resetKey ? previous : { resetKey, active: false, selected: new Set<string>(), pending: false }
+      return base.active === value ? base : { ...base, active: value }
+    })
+  }, [resetKey])
+
+  const setSelected = useCallback<React.Dispatch<React.SetStateAction<Set<string>>>>((update) => {
+    setState(previous => {
+      const base = previous.resetKey === resetKey ? previous : { resetKey, active: false, selected: new Set<string>(), pending: false }
+      const next = typeof update === "function" ? update(base.selected) : update
+      return next === base.selected ? base : { ...base, selected: next }
+    })
+  }, [resetKey])
+
+  const setPending = useCallback((value: boolean) => {
+    setState(previous => {
+      const base = previous.resetKey === resetKey ? previous : { resetKey, active: false, selected: new Set<string>(), pending: false }
+      return base.pending === value ? base : { ...base, pending: value }
+    })
+  }, [resetKey])
+
   useEffect(() => {
     if (!active) return
     const escape = (event: KeyboardEvent) => {
@@ -26,13 +69,29 @@ export function BulkTasksProvider({ tasks, eligible, lists, children }: {
     }
     document.addEventListener("keydown", escape)
     return () => document.removeEventListener("keydown", escape)
-  }, [active, pending])
-  return <Context.Provider value={{ tasks, eligible, lists, active, setActive, selected, setSelected, pending, setPending }}>{children}</Context.Provider>
+  }, [active, pending, setActive, setSelected])
+
+  const eligibleIds = useMemo(() => new Set(eligible.map(item => item.id)), [eligible])
+  const value = useMemo<BulkContext>(() => ({
+    tasks,
+    eligible,
+    eligibleIds,
+    lists,
+    resetKey,
+    active,
+    setActive,
+    selected,
+    setSelected,
+    pending,
+    setPending,
+  }), [tasks, eligible, eligibleIds, lists, resetKey, active, setActive, selected, setSelected, pending, setPending])
+
+  return <Context.Provider value={value}>{children}</Context.Provider>
 }
 
 export function BulkTaskCheckbox({ task }: { task: Task }) {
   const context = useContext(Context)
-  if (!context?.active || task.id.startsWith("temp-") || !context.eligible.some(item => item.id === task.id)) return null
+  if (!context?.active || task.id.startsWith("temp-") || !context.eligibleIds.has(task.id)) return null
   return <input type="checkbox" aria-label={`Select "${task.title}"`} checked={context.selected.has(task.id)} disabled={context.pending}
     className="size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-ring"
     onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
@@ -47,15 +106,19 @@ export function BulkTaskCheckbox({ task }: { task: Task }) {
 
 export function BulkTaskToolbar() {
   const context = useContext(Context)
+  if (!context) return null
+  return <BulkTaskToolbarInner key={context.resetKey} context={context} />
+}
+
+function BulkTaskToolbarInner({ context }: { context: BulkContext }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const wasActive = useRef(false)
   useLayoutEffect(() => {
-    if (!context?.active && wasActive.current) trigger.current?.focus()
-    wasActive.current = context?.active ?? false
-  }, [context?.active])
-  if (!context) return null
+    if (!context.active && wasActive.current) trigger.current?.focus()
+    wasActive.current = context.active
+  }, [context.active])
   if (!context.active) return <div className="px-3 sm:px-6 mb-4"><Button ref={trigger} variant="outline" size="sm" onClick={() => context.setActive(true)}>Select tasks</Button></div>
-  return <ActiveToolbar context={context} />
+  return <ActiveToolbar key={context.resetKey} context={context} />
 }
 
 const controlClass = "h-8 max-w-full rounded-lg border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
@@ -82,16 +145,20 @@ function ActiveToolbar({ context }: { context: BulkContext }) {
   const [failures, setFailures] = useState<Failure[]>([])
   const [lastAction, setLastAction] = useState<BulkTaskAction | undefined>()
   const [successCount, setSuccessCount] = useState(0)
-  const eligible = selectableTasks(context.eligible).filter(task => context.tasks.some(current => current.id === task.id))
-  const eligibleIds = new Set(eligible.map(task => task.id))
-  const selectedVisible = eligible.filter(task => context.selected.has(task.id))
+  const eligible = useMemo(() => {
+    const taskIds = new Set(context.tasks.map(current => current.id))
+    return selectableTasks(context.eligible).filter(task => taskIds.has(task.id))
+  }, [context.eligible, context.tasks])
+  const eligibleIds = useMemo(() => new Set(eligible.map(task => task.id)), [eligible])
+  const selectedVisible = useMemo(() => eligible.filter(task => context.selected.has(task.id)), [eligible, context.selected])
+  const { pending, setSelected } = context
   useEffect(() => {
-    if (context.pending) return
-    context.setSelected(previous => {
+    if (pending) return
+    setSelected(previous => {
       const next = new Set([...previous].filter(id => eligibleIds.has(id)))
       return next.size === previous.size ? previous : next
     })
-  })
+  }, [pending, setSelected, eligibleIds])
   const confirmationValid = !confirmation || (
     confirmation.ids.length > 0 &&
     confirmation.ids.every(id => eligibleIds.has(id) && context.selected.has(id)) &&
@@ -121,7 +188,7 @@ function ActiveToolbar({ context }: { context: BulkContext }) {
         const cache = queryClient.getQueryData<Task[]>(["tasks"]) ?? currentContext.tasks
         const task = cache.find(item => item.id === id)
         const title = task?.title ?? currentContext.tasks.find(item => item.id === id)?.title ?? id
-        if (!task || !currentContext.eligible.some(item => item.id === id)) {
+        if (!task || !currentContext.eligibleIds.has(id)) {
           errors.push({ id, title, message: "No longer available in this view; not updated." })
           continue
         }

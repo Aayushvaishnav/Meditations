@@ -568,9 +568,12 @@ python3 backend/scripts/smoke_sidecar.py frontend/src-tauri/binaries/meditations
 The smoke test uses a temporary working directory, database, and home/cache
 paths. It disables scheduled reviews and model downloads, uses an ephemeral
 loopback port, and cleans up its child process and temporary data. It does not
-exercise AI providers or the desktop GUI. As with any draft release, publication
-is a separate administrator action; the workflow cannot prevent manual uploads
-or publication of an older draft.
+exercise AI providers or the desktop GUI. For `app-v*` tags,
+`.github/workflows/publish-release.yml` runs after `Release (Linux)` succeeds,
+verifies that the tag still resolves to the built commit and that `.AppImage`,
+`.deb`, and `.rpm` assets are uploaded, and then automatically publishes the
+draft release. Manual administrator uploads or publication of an older draft
+remain outside workflow gating.
 
 
 Agent tests never touch the network (runners are monkeypatched / `TestModel`),

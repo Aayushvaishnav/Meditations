@@ -13,7 +13,7 @@ npm run dev        # http://localhost:5173, expects backend on :8000 (see ../bac
 
 ```bash
 npm run test            # Vitest component, hook, store, and utility regressions
-npm run test:timezones  # Dates/deadlines/timers in UTC, Kolkata, New York, Kiritimati, São Paulo, Apia
+npm run test:timezones  # Dates/deadlines/timers in UTC, Kolkata, New York, Kiritimati, São Paulo, Apia, Lord Howe
 npm run build           # tsc -b + vite build
 ```
 

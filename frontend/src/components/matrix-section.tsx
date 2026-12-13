@@ -15,7 +15,7 @@ export function MatrixSection() {
       <Header />
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
         <TaskQueryBoundary query={query}>
-          {tasks => <BulkTasksProvider key={search} tasks={tasks} lists={lists.data ?? []}
+          {tasks => <BulkTasksProvider resetKey={search} tasks={tasks} lists={lists.data ?? []}
             eligible={selectMatrixTasks(tasks, { kind: "smart", id: "all" }, search)}>
             <BulkTaskToolbar />
             <EisenhowerMatrix tasks={tasks} lists={lists.data ?? []} scope={{ kind: "smart", id: "all" }} search={search} />
