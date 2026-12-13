@@ -27,11 +27,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "appimage",
-      "deb",
-      "rpm"
-    ],
+    "targets": "all",
     "resources": [
       "binaries/meditations-backend"
     ],

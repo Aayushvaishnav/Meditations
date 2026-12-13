@@ -1,4 +1,4 @@
-name: Release (Linux)
+name: Release
 
 on:
   push:
@@ -15,8 +15,6 @@ jobs:
   build-linux:
     needs: checks
     timeout-minutes: 45
-    permissions:
-      contents: write # create the draft release and upload bundles
     # The ubuntu-22.04 runner label is retired (Sept 2026), so run inside an
     # ubuntu:22.04 container on the current runner instead: keeps the glibc
     # 2.35 baseline for older distros and old binutils (no default .relr.dyn
@@ -89,30 +87,175 @@ jobs:
         run: npm ci
         working-directory: frontend
 
-      - name: Build and draft release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-        # same proven invocation as the branch path; tauri-action died
-        # unintrospectably here, so the draft release is handled explicitly
+      - name: Build Linux bundles
+        # emit the build log tail as annotations (readable via the public
+        # checks API when logs need admin rights); set +e so the dump runs
+        # even though GitHub starts this shell with -e
         run: |
           set +e
           npm run tauri build > /tmp/build.log 2>&1
           rc=$?
+          echo "build exit=$rc log_size=$(wc -c < /tmp/build.log) disk: $(df -h / | tail -1 | awk '{print $4" free"}')"
           if [ $rc -ne 0 ]; then
-            echo "build exit=$rc"
-            tail -c 5500 /tmp/build.log | fold -w 700 | tail -9 | sed 's/^/::error::/'
+            { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
+              echo "---raw tail---"
+              tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
           fi
           exit $rc
         working-directory: frontend
 
-      - name: Create draft release and upload bundles
+      - name: Generate Linux bundle checksums
+        run: |
+          python3 - <<'EOF'
+          import glob, hashlib, os
+          paths = []
+          for pattern in ("appimage/*.AppImage", "deb/*.deb", "rpm/*.rpm"):
+              paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          lines = []
+          for path in paths:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {os.path.basename(path)}\n")
+          with open("frontend/src-tauri/target/release/bundle/SHA256SUMS-linux.txt", "w", encoding="utf-8") as out:
+              out.writelines(lines)
+          EOF
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-bundles
+          path: |
+            frontend/src-tauri/target/release/bundle/appimage/*.AppImage
+            frontend/src-tauri/target/release/bundle/deb/*.deb
+            frontend/src-tauri/target/release/bundle/rpm/*.rpm
+            frontend/src-tauri/target/release/bundle/SHA256SUMS-linux.txt
+          if-no-files-found: error
+
+  build-windows:
+    needs: checks
+    timeout-minutes: 45
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+
+      - name: Verify tag and Cargo.toml match app version
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(node -p "require('./frontend/src-tauri/tauri.conf.json').version")
+          if [ "app-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME != app-v$version from tauri.conf.json — bump the version or re-tag."
+            exit 1
+          fi
+          cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' frontend/src-tauri/Cargo.toml | head -1)
+          if [ "$cargo_version" != "$version" ]; then
+            echo "::error::Cargo.toml version ($cargo_version) != tauri.conf.json version ($version)."
+            exit 1
+          fi
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.2"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Build Windows backend sidecar
+        working-directory: backend
+        run: |
+          uv python install 3.12
+          uv sync --locked --python 3.12 --group packaging
+          uv run --locked --no-sync pyinstaller sidecar.spec --clean --noconfirm --distpath ../frontend/src-tauri/binaries
+          test -f ../frontend/src-tauri/binaries/meditations-backend/meditations-backend.exe
+
+      - name: Smoke-test packaged Windows backend
+        working-directory: backend
+        run: uv run --locked --no-sync python scripts/smoke_sidecar.py --calendar-import --api-token "release-smoke-token" ../frontend/src-tauri/binaries/meditations-backend/meditations-backend.exe
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build Windows installers
+        working-directory: frontend
+        run: |
+          set +e
+          npm run tauri build > /tmp/build.log 2>&1
+          rc=$?
+          echo "build exit=$rc log_size=$(wc -c < /tmp/build.log)"
+          if [ $rc -ne 0 ]; then
+            { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
+              echo "---raw tail---"
+              tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
+          fi
+          exit $rc
+
+      - name: Generate Windows bundle checksums
+        run: |
+          uv run --directory backend --locked --no-sync python - <<'EOF'
+          import glob, hashlib, os
+          paths = []
+          for pattern in ("nsis/*.exe", "msi/*.msi"):
+              paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          if not paths:
+              raise SystemExit("No Windows installer bundles found")
+          lines = []
+          for path in paths:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {os.path.basename(path)}\n")
+          with open("frontend/src-tauri/target/release/bundle/SHA256SUMS-windows.txt", "w", encoding="utf-8") as out:
+              out.writelines(lines)
+          EOF
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundles
+          path: |
+            frontend/src-tauri/target/release/bundle/nsis/*.exe
+            frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+  draft-release:
+    needs: [build-linux, build-windows]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-bundles
+
+      - name: Create draft release and upload bundles
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           python3 - <<'EOF'
-          import glob, hashlib, json, os, urllib.request
+          import glob, hashlib, json, os, urllib.parse, urllib.request
 
           repo, tag, token = os.environ["REPO"], os.environ["TAG"], os.environ["GH_TOKEN"]
           api = f"https://api.github.com/repos/{repo}"
@@ -127,15 +270,19 @@ jobs:
                   body = resp.read()
                   return json.loads(body) if body else {}
 
-          body = """Linux x86_64 builds of Meditations — the backend is bundled, no Python needed.
+          body = """Desktop builds of Meditations for Linux x86_64 and Windows x64 — the backend is bundled, no Python needed.
 
-          **Fedora / RHEL** — `sudo dnf install ./Meditations_*.rpm`
-          **Debian / Ubuntu** — `sudo apt install ./Meditations_*.deb`
-          **Any distro** — `chmod +x Meditations_*.AppImage && ./Meditations_*.AppImage`
-          (needs libfuse2; Fedora: `sudo dnf install fuse`, or run with `--appimage-extract-and-run`)
+          ### Linux
+          - **Fedora / RHEL** — `sudo dnf install ./Meditations_*.rpm`
+          - **Debian / Ubuntu** — `sudo apt install ./Meditations_*.deb`
+          - **Any distro** — `chmod +x Meditations_*.AppImage && ./Meditations_*.AppImage`
+            (needs libfuse2; Fedora: `sudo dnf install fuse`, or run with `--appimage-extract-and-run`)
 
-          Data lives in `~/.local/share/dev.journal.app/journal.db`. To import an
-          existing dev database, set `MEDITATIONS_LEGACY_DB=/path/to/backend/data/journal.db`
+          ### Windows
+          - **Installer (recommended)** — run `Meditations_*_x64-setup.exe` (NSIS) or `Meditations_*_x64_en-US.msi` (MSI)
+
+          Data lives in `~/.local/share/dev.journal.app/journal.db` (Linux) or `%APPDATA%\\dev.journal.app\\journal.db` (Windows).
+          To import an existing dev database, set `MEDITATIONS_LEGACY_DB=/path/to/backend/data/journal.db`
           before first launch (stop the dev backend first — the import is skipped
           while `-wal`/`-shm` sidecars exist)."""
 
@@ -161,8 +308,8 @@ jobs:
           assets = req(f"{api}/releases/{rid}/assets")
           existing = {a["name"]: a["id"] for a in assets}
           bundle_paths = []
-          for pattern in ("appimage/*.AppImage", "deb/*.deb", "rpm/*.rpm"):
-              bundle_paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          for pattern in ("**/*.AppImage", "**/*.deb", "**/*.rpm", "**/*.exe", "**/*.msi"):
+              bundle_paths.extend(sorted(glob.glob(f"dist-bundles/{pattern}", recursive=True)))
           checksum_lines = []
           for path in bundle_paths:
               name = os.path.basename(path)
@@ -173,8 +320,9 @@ jobs:
               checksum_lines.append(f"{digest.hexdigest()}  {name}\n")
               if name in existing:  # replace stale asset from a previous run
                   req(f"{api}/releases/assets/{existing[name]}", method="DELETE")
+              encoded_name = urllib.parse.quote(name)
               with open(path, "rb") as f:
-                  req(f"{up}/releases/{rid}/assets?name={name}", method="POST",
+                  req(f"{up}/releases/{rid}/assets?name={encoded_name}", method="POST",
                       data=f.read(), headers={**H, "Content-Type": "application/octet-stream"})
               print("uploaded", name)
           checksum_bytes = "".join(checksum_lines).encode("utf-8")
@@ -185,52 +333,3 @@ jobs:
           print("uploaded SHA256SUMS.txt")
           print("DRAFT READY: release id", rid)
           EOF
-
-      - name: Build only (branch push or manual run)
-        if: github.event_name == 'workflow_dispatch'
-        # emit the build log tail as annotations (readable via the public
-        # checks API when logs need admin rights); set +e so the dump runs
-        # even though GitHub starts this shell with -e
-        run: |
-          set +e
-          npm run tauri build > /tmp/build.log 2>&1
-          rc=$?
-          echo "build exit=$rc log_size=$(wc -c < /tmp/build.log) disk: $(df -h / | tail -1 | awk '{print $4" free"}')"
-          if [ $rc -ne 0 ]; then
-            { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
-              echo "---raw tail---"
-              tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
-          fi
-          exit $rc
-        working-directory: frontend
-
-      - name: Generate bundle checksums (branch push or manual run)
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          python3 - <<'EOF'
-          import glob, hashlib, os
-          paths = []
-          for pattern in ("appimage/*.AppImage", "deb/*.deb", "rpm/*.rpm"):
-              paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
-          lines = []
-          for path in paths:
-              h = hashlib.sha256()
-              with open(path, "rb") as f:
-                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                      h.update(chunk)
-              lines.append(f"{h.hexdigest()}  {os.path.basename(path)}\n")
-          with open("frontend/src-tauri/target/release/bundle/SHA256SUMS.txt", "w", encoding="utf-8") as out:
-              out.writelines(lines)
-          EOF
-
-      - name: Upload build artifacts (branch push or manual run)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-bundles
-          path: |
-            frontend/src-tauri/target/release/bundle/appimage/*.AppImage
-            frontend/src-tauri/target/release/bundle/deb/*.deb
-            frontend/src-tauri/target/release/bundle/rpm/*.rpm
-            frontend/src-tauri/target/release/bundle/SHA256SUMS.txt
-          if-no-files-found: error

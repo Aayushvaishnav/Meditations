@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import ipaddress
 import os
@@ -88,7 +89,7 @@ def _smoke_restore(binary: Path, backup: Path, target: Path, env: dict[str, str]
         raise SmokeError(f"offline restore failed (exit {result.returncode}):\n{result.stdout}")
     if not target.is_file():
         raise SmokeError("offline restore did not create the target database")
-    with sqlite3.connect(target.as_uri() + "?mode=ro", uri=True) as connection:
+    with contextlib.closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as connection:
         if connection.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise SmokeError("restored database failed integrity check")
         if connection.execute("PRAGMA foreign_key_check").fetchall():

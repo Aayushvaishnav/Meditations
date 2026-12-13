@@ -2,7 +2,7 @@ name: Publish verified release
 
 on:
   workflow_run:
-    workflows: ["Release (Linux)"]
+    workflows: ["Release"]
     types: [completed]
 
 permissions:
@@ -45,7 +45,7 @@ jobs:
             const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
               owner, repo, release_id: release.id,
             });
-            for (const suffix of ['.AppImage', '.deb', '.rpm', 'SHA256SUMS.txt']) {
+            for (const suffix of ['.AppImage', '.deb', '.rpm', '.exe', '.msi', 'SHA256SUMS.txt']) {
               if (!assets.some(asset => asset.name.endsWith(suffix) && asset.size > 0 && asset.state === 'uploaded')) {
                 throw new Error(`Missing completed ${suffix} release asset`);
               }

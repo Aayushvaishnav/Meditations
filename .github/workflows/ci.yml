@@ -136,3 +136,92 @@ jobs:
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo test
+
+  build-windows:
+    name: Windows desktop build
+    if: github.event_name != 'workflow_call'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.12.2"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Build Windows backend sidecar
+        working-directory: backend
+        run: |
+          uv python install 3.12
+          uv sync --locked --python 3.12 --group packaging
+          uv run --locked --no-sync pyinstaller sidecar.spec --clean --noconfirm --distpath ../frontend/src-tauri/binaries
+          test -f ../frontend/src-tauri/binaries/meditations-backend/meditations-backend.exe
+
+      - name: Smoke-test packaged Windows backend
+        working-directory: backend
+        run: uv run --locked --no-sync python scripts/smoke_sidecar.py --calendar-import --api-token "ci-smoke-token" ../frontend/src-tauri/binaries/meditations-backend/meditations-backend.exe
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build Windows installers
+        working-directory: frontend
+        run: |
+          set +e
+          npm run tauri build > /tmp/build.log 2>&1
+          rc=$?
+          echo "build exit=$rc log_size=$(wc -c < /tmp/build.log)"
+          if [ $rc -ne 0 ]; then
+            { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
+              echo "---raw tail---"
+              tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
+          fi
+          exit $rc
+
+      - name: Generate Windows bundle checksums
+        run: |
+          uv run --directory backend --locked --no-sync python - <<'EOF'
+          import glob, hashlib, os
+          paths = []
+          for pattern in ("nsis/*.exe", "msi/*.msi"):
+              paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          if not paths:
+              raise SystemExit("No Windows installer bundles found")
+          lines = []
+          for path in paths:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {os.path.basename(path)}\n")
+          with open("frontend/src-tauri/target/release/bundle/SHA256SUMS-windows.txt", "w", encoding="utf-8") as out:
+              out.writelines(lines)
+          EOF
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bundles
+          path: |
+            frontend/src-tauri/target/release/bundle/nsis/*.exe
+            frontend/src-tauri/target/release/bundle/msi/*.msi
+            frontend/src-tauri/target/release/bundle/SHA256SUMS-windows.txt
+          if-no-files-found: error
