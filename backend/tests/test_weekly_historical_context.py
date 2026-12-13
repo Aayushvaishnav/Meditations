@@ -98,11 +98,11 @@ def test_scheduler_catchup_ignores_newer_months(client, review_calls, prior_mont
         if prior_month:
             months.append("2023-12")
         await seed(date(2024, 1, 8), months)
-        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 11, 2))
+        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 11, 2), max_lookback_days=None, max_jobs_per_pass=None)
         historical = [deps for deps in review_calls if deps.week_start == date(2024, 1, 8)]
         assert len(historical) == 1
         assert historical[0].monthly_context == ("2023-12" if prior_month else None)
-        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 11, 2))
+        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 11, 2), max_lookback_days=None, max_jobs_per_pass=None)
         assert len(review_calls) == 1
 
     client.portal.call(scenario)

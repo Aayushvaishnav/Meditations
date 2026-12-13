@@ -6,7 +6,7 @@ from datetime import date as Date
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, StringConstraints, computed_field, field_validator
+from pydantic import ConfigDict, Field as PydanticField, StringConstraints, computed_field, field_validator
 from sqlmodel import Field, SQLModel
 
 from app.task_classification import Importance, Urgency
@@ -15,6 +15,7 @@ from app.util import normalize_dt
 from app.task_deadlines import Deadline, DeadlineInput, NoDeadline, deadline_value
 from app.models import TaskFields
 from app.scoring import DailyMetrics
+from app.url_validation import validate_http_url
 
 TaskStatus = Literal["todo", "in_progress", "completed", "canceled"]
 FocusType = Literal["pomodoro", "stopwatch"]
@@ -25,6 +26,7 @@ TitleText = Annotated[str, StringConstraints(min_length=1, max_length=500)]
 NonNegativeInt = Annotated[int, Field(ge=0)]
 PositiveInt = Annotated[int, Field(ge=1)]
 PriorityInt = Annotated[int, Field(ge=0, le=3)]  # 0 none, 1 low (!3), 2 med (!2), 3 high (!1)
+FiniteFloat = Annotated[float, PydanticField(allow_inf_nan=False)]
 
 
 # --- Lists ---
@@ -85,8 +87,9 @@ class TaskUpdate(DeadlineInput, SQLModel):
     tags: list[str] | None = None
     list_id: str | None = None
     parent_id: str | None = None
+    order_index: FiniteFloat | None = None
 
-    @field_validator("title", "priority", "status", "tags", mode="before")
+    @field_validator("title", "priority", "status", "tags", "order_index", mode="before")
     @classmethod
     def _required_value(cls, value: object) -> object:
         if value is None:
@@ -148,11 +151,26 @@ class JournalUpsert(SQLModel):
 
 # --- AI settings ---
 class AISettingsUpdate(SQLModel):
-    provider: str | None = None
+    provider: Literal["openai_compatible", "openai", "anthropic", ""] | None = None
     model_name: str | None = None
     fast_model_name: str | None = None
     base_url: str | None = None
     api_key: str | None = None
+    allow_database_fallback: bool = False
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        validate_http_url(
+            value,
+            allow_insecure_http=False,
+            allow_loopback_http=True,
+            allow_query=False,
+            block_link_local=True,
+        )
+        return value
 
 
 class TaskResponse(TaskFields):

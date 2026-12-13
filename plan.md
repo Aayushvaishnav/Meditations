@@ -2412,8 +2412,12 @@ the vendored sysroot in `.tauri-sysroot/` stays a no-root fallback for dev only:
    cleaning stale same-tag drafts and assets). No upload step runs after a
    failed check, sidecar build, smoke test, or Tauri build. Manual runs exercise
    the same gates and upload build artifacts instead of creating releases.
-4. Review and publish the draft on GitHub Releases. Manual administrator
-   publication or uploads to an existing draft remain outside workflow gating.
+4. After `Release (Linux)` succeeds on an `app-v*` tag,
+   `.github/workflows/publish-release.yml` verifies that the tag commit matches
+   the workflow run SHA and that non-empty `.AppImage`, `.deb`, and `.rpm`
+   assets are uploaded, then automatically publishes the draft as the latest
+   GitHub Release. Manual administrator publication or uploads to an existing
+   draft remain outside workflow gating.
 
 RPM packages must declare their runtime libs explicitly via
 `bundle.linux.rpm.depends` (`webkit2gtk4.1`, `gtk3`,

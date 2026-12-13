@@ -41,18 +41,26 @@ def main() -> None:
     import uvicorn
 
     os.environ.setdefault("JOURNAL_SCHEDULED_REVIEWS", "true")
+    os.environ.setdefault("JOURNAL_ALLOW_LOCALHOST_CORS", "false")
 
     from app.main import app
 
     threading.Thread(target=_watch_parent, daemon=True).start()
 
-    uvicorn.run(
+    config = uvicorn.Config(
         app,
         host=os.environ.get("MEDITATIONS_HOST", "127.0.0.1"),
         port=int(os.environ.get("MEDITATIONS_PORT", "8747")),
         log_level="info",
         access_log=False,
     )
+    server = uvicorn.Server(config)
+
+    def _request_shutdown() -> None:
+        server.should_exit = True
+
+    app.state.request_shutdown = _request_shutdown
+    server.run()
 
 
 if __name__ == "__main__":

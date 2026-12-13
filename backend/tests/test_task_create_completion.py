@@ -135,7 +135,7 @@ def test_successful_post_repeated_creates_independent_series(client):
 
 def test_unsupported_rule_rejects_completed_creation_without_writes(client):
     response = client.post("/api/tasks", json={
-        "title": "Invalid series", "status": "completed", "recurrence_rule": "RRULE:FREQ=MONTHLY",
+        "title": "Invalid series", "status": "completed", "recurrence_rule": "RRULE:FREQ=HOURLY",
     })
     assert response.status_code == 422
     assert client.get("/api/tasks").json() == []

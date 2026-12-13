@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 
-import pytest
 
 import app.recurrence as recurrence
 from app.util import utc_now
@@ -99,7 +98,10 @@ def test_uncompleting_does_not_regenerate(client):
 # --- app preferences + score integration ---
 def test_prefs_roundtrip_and_score_default(client):
     body = client.get("/api/settings/app").json()
-    assert body == {"target_deep_work_hours": 4.0}
+    assert body["target_deep_work_hours"] == 4.0
+    assert body["scheduled_reviews_enabled"] is False
+    assert body["review_max_lookback_days"] == 7
+    assert body["pending_review_jobs"] == 0
 
     client.post("/api/focus/sessions", json={"duration_minutes": 120})
     today = utc_now().date().isoformat()
@@ -115,7 +117,6 @@ def test_prefs_roundtrip_and_score_default(client):
 
 # --- AI connection test (mocked runner) ---
 def test_ai_connection_test_ok(client, monkeypatch):
-    import time as _time
 
     class FakeResult:
         output = "OK"

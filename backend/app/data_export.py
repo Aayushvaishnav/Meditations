@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -178,9 +179,12 @@ async def create_export(engine: AsyncEngine, destination: Path) -> None:
         "exported_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         "counts": {name: len(records) for name, records in data.items()},
     }
-    with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("README.md", README.encode("utf-8"))
-        archive.writestr("manifest.json", _json_bytes(manifest))
-        archive.writestr("data.json", _json_bytes(data))
-        for path, content in markdown.items():
-            archive.writestr(path, content.encode("utf-8"))
+    def _write_archive() -> None:
+        with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr("README.md", README.encode("utf-8"))
+            archive.writestr("manifest.json", _json_bytes(manifest))
+            archive.writestr("data.json", _json_bytes(data))
+            for path, content in markdown.items():
+                archive.writestr(path, content.encode("utf-8"))
+
+    await asyncio.to_thread(_write_archive)

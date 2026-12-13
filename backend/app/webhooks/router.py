@@ -4,7 +4,7 @@ import json
 from collections.abc import Awaitable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy import select, text
@@ -103,7 +103,7 @@ async def update(identifier: str, body: Patch, request: Request) -> dict[str, An
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -131,7 +131,7 @@ async def remove(identifier: str, request: Request) -> Response:
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -146,7 +146,12 @@ async def remove(identifier: str, request: Request) -> Response:
 
 
 @router.get("/{identifier}/deliveries")
-async def deliveries(identifier: str, request: Request) -> list[dict[str, Any]]:
+async def deliveries(
+    identifier: str,
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+) -> list[dict[str, Any]]:
     async with service(request).sessions() as session:
         await get_endpoint(session, identifier)
         return [
@@ -155,6 +160,8 @@ async def deliveries(identifier: str, request: Request) -> list[dict[str, Any]]:
                 select(WebhookDelivery)
                 .where(WebhookDelivery.endpoint_id == identifier)
                 .order_by(WebhookDelivery.created_at.desc())
+                .limit(limit)
+                .offset(offset)
             )
         ]
 
@@ -164,7 +171,7 @@ async def test(identifier: str, request: Request) -> dict[str, Any]:
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -199,7 +206,7 @@ async def retry(identifier: str, delivery_id: str, request: Request) -> dict[str
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)

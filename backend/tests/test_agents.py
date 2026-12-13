@@ -213,7 +213,7 @@ def test_briefing(client, monkeypatch):
     monkeypatch.setattr(agents, "run_briefing", fake)
 
     # one overdue task
-    t = client.post("/api/tasks", json={"title": "Overdue thing", "due_date": "2020-01-01T10:00:00"}).json()
+    client.post("/api/tasks", json={"title": "Overdue thing", "due_date": "2020-01-01T10:00:00"})
     r = client.post("/api/agents/briefing")
     assert r.status_code == 200
     body = r.json()

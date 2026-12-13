@@ -4,10 +4,14 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 
 from app import ai_orchestration as workflows
+from app import db
+from app import review_scheduler
 from app.routers.deps import SessionDep
 from app.schemas import DailyScoreResponse
+from app.util import utc_now
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
 
@@ -76,3 +80,45 @@ async def editor_assist(session: SessionDep, body: workflows.AssistRequest):
     """Streamed journal-text assist (improve/continue/summarize). Events:
     partial (cumulative markdown) → done / error."""
     return await workflows.editor_assist(session=session, body=body)
+
+
+class CatchupJobItem(BaseModel):
+    kind: review_scheduler.ReviewKind
+    period: str
+
+
+class CatchupPreviewResponse(BaseModel):
+    pending_count: int
+    jobs: list[CatchupJobItem]
+
+
+class CatchupRunResponse(BaseModel):
+    executed: int
+    remaining: int
+
+
+@router.post("/catchup/preview", response_model=CatchupPreviewResponse)
+async def catchup_preview(session: SessionDep):
+    """List all unreviewed closed historical periods without auto-running them."""
+    pending = await review_scheduler.preview_catchup(session, utc_now().date())
+    return CatchupPreviewResponse(
+        pending_count=len(pending),
+        jobs=[CatchupJobItem(kind=kind, period=period) for kind, period in pending],
+    )
+
+
+@router.post("/catchup/run", response_model=CatchupRunResponse)
+async def catchup_run(
+    session: SessionDep,
+    max_jobs: int = Query(default=10, ge=1, le=50),
+):
+    """Explicitly run historical catch-up reviews bounded by max_jobs."""
+    today = utc_now().date()
+    executed = await review_scheduler.run_due(
+        db.get_sessionmaker(),
+        today,
+        max_lookback_days=None,
+        max_jobs_per_pass=max_jobs,
+    )
+    remaining = len(await review_scheduler.preview_catchup(session, today))
+    return CatchupRunResponse(executed=executed, remaining=remaining)

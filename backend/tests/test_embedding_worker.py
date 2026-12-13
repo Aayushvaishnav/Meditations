@@ -32,7 +32,7 @@ def test_embedding_does_not_block_heartbeat(monkeypatch):
                 await asyncio.sleep(0.001)
             assert entered.is_set()
             assert not task.done()
-            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
                 assert (await client.get("/api/health")).status_code == 200
             assert not task.done()
         finally:

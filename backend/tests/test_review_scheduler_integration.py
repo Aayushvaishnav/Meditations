@@ -76,7 +76,7 @@ def test_real_rollups_persist_all_tiers_in_dependency_order(client, runners):
 
     async def scenario():
         await seed()
-        await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+        await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         assert [kind for kind, _ in calls] == ["daily", "weekly", "monthly"]
         daily_deps, weekly_deps, monthly_deps = [deps for _, deps in calls]
         assert daily_deps.day == DAY
@@ -103,7 +103,7 @@ def test_real_rollups_persist_all_tiers_in_dependency_order(client, runners):
             ("monthly", "2026-01"): "completed",
         }
         assert [item[0] for item in indexed] == ["weekly:2026-01-12", "monthly:2026-01"]
-        await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+        await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         assert len(calls) == 3
         assert len(indexed) == 2
 
@@ -127,12 +127,12 @@ def test_failed_review_remains_pending_and_retries(client, runners, monkeypatch)
     async def scenario():
         await seed()
         with pytest.raises(HTTPException) as error:
-            await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+            await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         assert error.value.status_code == 502
         assert set((await jobs()).values()) == {"pending"}
         async with db.get_sessionmaker()() as session:
             assert await session.get(DailyScore, DAY) is None
-        await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+        await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         assert attempts == 2
         assert [kind for kind, _ in calls] == ["daily", "weekly", "monthly"]
         assert set((await jobs()).values()) == {"completed"}
@@ -155,7 +155,7 @@ def test_restart_after_result_commit_does_not_repeat_llm(client, runners, monkey
     async def scenario():
         await seed()
         with pytest.raises(asyncio.CancelledError):
-            await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+            await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         period = {"daily": "2026-01-12", "weekly": "2026-01-12", "monthly": "2026-01"}[interrupted_kind]
         assert (await jobs())[(interrupted_kind, period)] == "pending"
         model, key = {
@@ -166,7 +166,7 @@ def test_restart_after_result_commit_does_not_repeat_llm(client, runners, monkey
         async with db.get_sessionmaker()() as session:
             assert await session.get(model, key) is not None
         monkeypatch.setattr(review_scheduler, "run_review", original)
-        await review_scheduler.run_due(db.get_sessionmaker(), TODAY)
+        await review_scheduler.run_due(db.get_sessionmaker(), TODAY, max_lookback_days=None, max_jobs_per_pass=None)
         assert [kind for kind, _ in calls] == ["daily", "weekly", "monthly"]
         assert set((await jobs()).values()) == {"completed"}
 
@@ -203,7 +203,7 @@ def test_multimonth_catchup_builds_context_before_later_reviews(client, runners)
         async with db.get_sessionmaker()() as session:
             session.add(JournalEntry(date=date(2026, 2, 9), raw_markdown="February work"))
             await session.commit()
-        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 3, 2))
+        await review_scheduler.run_due(db.get_sessionmaker(), date(2026, 3, 2), max_lookback_days=None, max_jobs_per_pass=None)
         feb_daily = next(deps for kind, deps in calls if kind == "daily" and deps.day.month == 2)
         feb_weekly = next(deps for kind, deps in calls if kind == "weekly" and deps.week_start.month == 2)
         assert feb_daily.weekly_context is not None

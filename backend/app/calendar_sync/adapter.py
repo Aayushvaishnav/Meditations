@@ -8,6 +8,7 @@ import httpx
 
 DAV = "DAV:"
 CAL = "urn:ietf:params:xml:ns:caldav"
+MAX_CALDAV_RESPONSE_BYTES = 10 * 1024 * 1024
 
 
 class CalDAVError(Exception):
@@ -135,8 +136,22 @@ class CalDAVAdapter:
         return url
 
     async def _request(self, method: str, url: str, *, sync_report: bool = False, **kwargs) -> httpx.Response:
+        target_url = self._url(url)
         try:
-            response = await self.client.request(method, self._url(url), follow_redirects=False, **kwargs)
+            async with self.client.stream(method, target_url, follow_redirects=False, **kwargs) as stream:
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in stream.aiter_bytes():
+                    total += len(chunk)
+                    if total > MAX_CALDAV_RESPONSE_BYTES:
+                        raise ProtocolError("CalDAV response exceeded maximum size limit")
+                    chunks.append(chunk)
+                response = httpx.Response(
+                    status_code=stream.status_code,
+                    headers=stream.headers,
+                    content=b"".join(chunks),
+                    request=stream.request,
+                )
         except httpx.TransportError as exc:
             raise CalDAVError("CalDAV transport failure; write outcome may be uncertain") from exc
         if response.status_code in (401, 403):
@@ -170,14 +185,7 @@ class CalDAVAdapter:
         response = await self._request("PROPFIND", url, content=ET.tostring(root), headers={"Depth": str(depth), "Content-Type": "application/xml; charset=utf-8"})
         if response.status_code != 207:
             raise ProtocolError(f"Expected DAV multistatus, received {response.status_code}")
-        # Reject UTF-16 NULs and DTD/entity syntax before parsing raw XML
-        try:
-            raw = response.content
-            if b"\x00" in raw or re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.I):
-                raise ProtocolError("DTD and entity declarations are forbidden")
-            tree = ET.fromstring(raw)
-        except ET.ParseError as exc:
-            raise ProtocolError("Malformed DAV XML") from exc
+        tree = _xml(response.content)
         if tree.tag != f"{{{DAV}}}multistatus":
             raise ProtocolError("Expected DAV multistatus root")
         if any(element.tag in {f"{{{DAV}}}error", f"{{{DAV}}}number-of-matches-within-limits"} for element in tree.iter()):

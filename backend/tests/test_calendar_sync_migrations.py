@@ -159,7 +159,7 @@ async def test_tombstone_survives_deletion_and_connection_is_restricted(engine, 
             ("id,local_block_id", "'duplicate','other-block'"),
             ("id,resource_url", "'duplicate','other.ics'"),
         ):
-            replacements = dict(zip(columns.split(','), values.split(',')))
+            replacements = dict(zip(columns.split(','), values.split(','), strict=True))
             names = [c['name'] for c in await conn.run_sync(lambda sync: inspect(sync).get_columns('calendar_links'))]
             projection = ','.join(replacements.get(name, name) for name in names)
             with pytest.raises(IntegrityError):

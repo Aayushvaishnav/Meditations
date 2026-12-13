@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { BackupSettings } from "@/components/backup-settings"
 import { ExportSettings } from "@/components/export-settings"
+import { HabitsPanel } from "@/components/habits-panel"
 import { WebhookSettings } from "@/components/webhook-settings"
 import { CalendarSettings } from "@/components/calendar-settings"
 import { CalendarImportSettings } from "@/components/calendar-import-settings"
@@ -97,7 +98,7 @@ function AISettingsCard() {
   return (
     <Card title="AI provider" icon={Bot}>
       <div className="grid gap-3">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Provider">
             <select
               value={provider}
@@ -108,10 +109,18 @@ function AISettingsCard() {
               <option value="anthropic">Anthropic</option>
             </select>
           </Field>
-          <Field label="Model name" hint="e.g. llama3.2:3b, gpt-4o-mini, claude-3-5-sonnet-latest, ag/gemini-3.8-flash-high (Antigravity)">
+          <Field label="Model name" hint="e.g. llama3.2:3b, gpt-4o-mini, claude-3-5-sonnet-latest">
             <Input value={modelName} onChange={(e) => setDraft({ ...draft, model_name: e.target.value })} className="h-9" />
           </Field>
         </div>
+        <Field label="Fast model (optional)" hint="Used for quick capture, morning briefing, Q&A, and editor assists. Falls back to the main model when blank.">
+          <Input
+            value={fastModelName}
+            onChange={(e) => setDraft({ ...draft, fast_model_name: e.target.value })}
+            placeholder="Leave blank to use the main model"
+            className="h-9"
+          />
+        </Field>
         <Field label="Base URL" hint="Leave empty for the provider default (api.openai.com / api.anthropic.com)">
           <Input value={baseUrl} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} placeholder="http://localhost:11434/v1" className="h-9" />
         </Field>
@@ -119,8 +128,12 @@ function AISettingsCard() {
           label="API key"
           hint={
             ai.data?.api_key_set
-              ? "A key is configured — type a new one to replace it. It is never displayed."
-              : "No key configured yet."
+              ? ai.data.api_key_storage === "keyring"
+                ? "Stored in your OS keyring — type a new key to replace it. It is never displayed."
+                : ai.data.api_key_storage === "database_fallback"
+                  ? "Stored in SQLite fallback (OS keyring unavailable) — type a new key to replace it."
+                  : "Configured via environment — type a new key to override in your OS keyring."
+              : "No key configured yet. Keys are stored in your OS keyring."
           }
         >
           <Input
@@ -301,30 +314,58 @@ function PrefsCard() {
   const save = useSaveAppPrefs()
   const [draft, setDraft] = useState<{ kind: "unedited" } | { kind: "edited"; value: string }>({ kind: "unedited" })
   const target = draft.kind === "unedited" ? String(prefs.data?.target_deep_work_hours ?? 4) : draft.value
+  const scheduledEnabled = prefs.data?.scheduled_reviews_enabled ?? false
+  const lookbackDays = prefs.data?.review_max_lookback_days ?? 7
+  const pendingJobs = prefs.data?.pending_review_jobs ?? 0
 
   return (
     <Card title="Preferences" icon={Gauge}>
-      <Field label="Daily deep-work target (hours)" hint="Used by the deterministic daily score (plan §3.4). 0.5–16.">
-        <Input
-          type="number"
-          min="0.5"
-          max="16"
-          step="0.5"
-          value={target}
-          onChange={(e) => setDraft({ kind: "edited", value: e.target.value })}
-          onBlur={() => {
-            const n = Number.parseFloat(target)
-            if (!Number.isNaN(n) && n > 0 && n <= 16) {
-              save.mutate({ target_deep_work_hours: n }, {
-                onSuccess: () => setDraft((current) => current === draft
-                  ? { kind: "unedited" }
-                  : current),
-              })
-            }
-          }}
-          className="h-9 w-28"
-        />
-      </Field>
+      <div className="space-y-4">
+        <Field label="Daily deep-work target (hours)" hint="Used by the deterministic daily score (plan §3.4). 0.5–16.">
+          <Input
+            type="number"
+            min="0.5"
+            max="16"
+            step="0.5"
+            value={target}
+            onChange={(e) => setDraft({ kind: "edited", value: e.target.value })}
+            onBlur={() => {
+              const n = Number.parseFloat(target)
+              if (!Number.isNaN(n) && n > 0 && n <= 16) {
+                save.mutate({ target_deep_work_hours: n }, {
+                  onSuccess: () => setDraft((current) => current === draft
+                    ? { kind: "unedited" }
+                    : current),
+                })
+              }
+            }}
+            className="h-9 w-28"
+          />
+        </Field>
+        <Separator />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs font-medium">
+              <span>Automatic scheduled reviews</span>
+              <Badge variant="outline" className="text-[10px]">
+                {pendingJobs} pending
+              </Badge>
+            </div>
+            <p className="mt-0.5 text-[11px] text-muted-foreground/80">
+              Automatically runs closed reviews within the last {lookbackDays} days (up to 3 per pass).
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant={scheduledEnabled ? "default" : "outline"}
+            disabled={save.isPending || prefs.isPending}
+            aria-pressed={scheduledEnabled}
+            onClick={() => save.mutate({ scheduled_reviews_enabled: !scheduledEnabled })}
+          >
+            {scheduledEnabled ? "Enabled" : "Disabled"}
+          </Button>
+        </div>
+      </div>
     </Card>
   )
 }
@@ -411,6 +452,7 @@ export function SettingsView() {
           <UsageCard />
           <PrefsCard />
         </div>
+        <HabitsPanel />
         <BackupSettings />
         <ExportSettings />
         <CalendarImportSettings />

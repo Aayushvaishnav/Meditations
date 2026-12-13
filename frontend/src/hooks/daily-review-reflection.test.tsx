@@ -31,6 +31,6 @@ it.each(["scored", "reflection"] as const)("uses the current %s preference when 
   if (scoreDisplay === "reflection") expect(message).not.toMatch(/score|87\.6/)
   else expect(message).toContain("87.6")
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["scores-daily", "2026-11-06"] })
-  expect(sseEvents).toHaveBeenCalledWith("/agents/rollup/daily/stream?day=2026-11-06", {})
+  expect(sseEvents).toHaveBeenCalledWith("/agents/rollup/daily/stream?day=2026-11-06", {}, expect.any(AbortSignal))
   client.clear()
 })

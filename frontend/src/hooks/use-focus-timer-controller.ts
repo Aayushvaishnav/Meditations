@@ -20,7 +20,6 @@ export function useFocusTimerController() {
     for (const event of useFocusTimer.getState().takeEvents()) {
       if (event.type === "work-done") {
         mutate({ task_id: event.taskId, duration_minutes: event.workMinutes, session_type: "pomodoro" })
-        toast.success(`Pomodoro complete — ${event.workMinutes}m logged`)
       } else {
         toast("Break over — ready for the next one")
       }

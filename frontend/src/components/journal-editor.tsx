@@ -15,6 +15,7 @@ import { formatDuration } from "@/lib/dates"
 import { useUi } from "@/stores/ui"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
+import { backendAuthHeaders, backendBase, isBackendStopped } from "@/lib/backend-base"
 import { cn } from "cn"
 import type { Editor } from "@tiptap/core"
 import { journalExtensions, getJournalMarkdown as getMarkdown } from "./journal/extensions"
@@ -70,22 +71,39 @@ function RatingRow({
   return (
     <div className="flex items-center gap-2 text-sm">
       <span className="w-14 text-muted-foreground">{label}</span>
-      <div className="flex gap-1">
+      <div className="flex items-center gap-0.5">
         {[1, 2, 3, 4, 5].map((n) => (
           <button
             key={n}
+            type="button"
             disabled={disabled}
+            aria-pressed={value === n}
             onClick={() => onChange(value === n ? null : n)}
             aria-label={`${label} ${n} of 5`}
-            className={cn(
-              "size-5 rounded-full border transition-all",
-              value !== null && n <= value
-                ? "border-primary bg-primary/70"
-                : "border-[var(--glass-border)] hover:border-primary/40",
-              value === n && "ring-2 ring-primary/50",
-            )}
-          />
+            className="flex size-8 items-center justify-center rounded-full transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            <span
+              className={cn(
+                "size-4.5 rounded-full border transition-all",
+                value !== null && n <= value
+                  ? "border-primary bg-primary/70"
+                  : "border-[var(--glass-border)]",
+                value === n && "ring-2 ring-primary/50",
+              )}
+            />
+          </button>
         ))}
+        {value !== null && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange(null)}
+            aria-label={`Clear ${label.toLowerCase()}`}
+            className="ml-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+          >
+            Clear
+          </button>
+        )}
       </div>
     </div>
   )
@@ -101,7 +119,8 @@ export function JournalView() {
   const entry = useJournalEntry(day)
   const save = useSaveJournal()
   const activity = useJournalActivity(day)
-  const daysData = useJournalDays("2000-01-01", "2099-12-31", section === "journal").data
+  const activeYear = Number.parseInt(day.slice(0, 4), 10) || new Date().getFullYear()
+  const daysData = useJournalDays(`${activeYear - 1}-01-01`, `${activeYear + 1}-12-31`, section === "journal").data
 
   const [saveFeedback, setSaveFeedback] = useState<"unchanged" | "queued">("unchanged")
   const [loadedDay, setLoadedDay] = useState<string | null>(null)
@@ -208,6 +227,31 @@ export function JournalView() {
       flushSave()
     }
   }, [day, section, flushSave])
+
+  // Attempt a keepalive flush and warn on tab/window close when a debounced save is pending.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      const pending = pendingSave.current
+      if (!pending) return
+      const hasContent = pending.md.trim() || pending.mood !== null || pending.energy !== null
+      if (!hasContent && queryClient.getQueryData(["journal", pending.day]) === null) return
+      if (!isBackendStopped()) {
+        void fetch(`${backendBase()}/api/journal/${pending.day}`, {
+          method: "PUT",
+          keepalive: true,
+          headers: { "Content-Type": "application/json", ...backendAuthHeaders() },
+          body: JSON.stringify({
+            raw_markdown: pending.md,
+            mood: pending.mood,
+            energy: pending.energy,
+          }),
+        }).catch(() => {})
+      }
+      event.preventDefault()
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [queryClient])
 
   // arriving from Second Brain: flush pending save to its own day, then jump
   useEffect(() => {

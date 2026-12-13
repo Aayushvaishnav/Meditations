@@ -4,11 +4,10 @@ import json
 from typing import Any
 from app.models import WebhookEndpoint, WebhookDelivery
 from typing import Literal
-from urllib.parse import urlsplit
-
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.url_validation import validate_http_url
 from app.webhooks.capture import scalar
 
 EVENTS = {
@@ -62,22 +61,17 @@ class Patch(BaseModel):
 def validate(values: dict[str, Any]) -> None:
     if "url" in values:
         try:
-            url = urlsplit(values["url"])
-            if (
-                url.scheme not in ("http", "https")
-                or not url.hostname
-                or url.username is not None
-                or url.password is not None
-                or url.query
-                or url.fragment
-                or any(c.isspace() or ord(c) < 32 for c in values["url"])
-            ):
-                raise ValueError()
-            url.port
-        except ValueError:
-            raise HTTPException(
-                422, "Use an HTTP(S) URL without credentials, query, or fragment"
-            ) from None
+            validate_http_url(
+                values["url"],
+                allow_insecure_http=False,
+                allow_loopback_http=True,
+                allow_query=False,
+                block_link_local=True,
+                error_message="Use an HTTP(S) URL without credentials, query, or fragment",
+                insecure_message="Remote webhook URLs must use HTTPS",
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
     if "events" in values and not set(values["events"]) <= EVENTS:
         raise HTTPException(422, "Unsupported webhook event")
 

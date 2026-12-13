@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import text
 
 from app import db
-from app.calendar_import.parser import CalendarImportError, parse_calendar
+from app.calendar_import.parser import parse_calendar
 
 BASE = '/api/calendar/imports'
 

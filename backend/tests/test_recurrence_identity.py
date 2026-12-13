@@ -181,7 +181,7 @@ def test_identity_is_server_managed(client):
 
 def test_unsupported_recurrence_is_rejected(client):
     response = client.post("/api/tasks", json={
-        "title": "Unsupported", "recurrence_rule": "RRULE:FREQ=MONTHLY",
+        "title": "Unsupported", "recurrence_rule": "RRULE:FREQ=HOURLY",
     })
     assert response.status_code == 422
     assert client.get("/api/tasks").json() == []

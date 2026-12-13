@@ -5,7 +5,10 @@ import { Sidebar } from "@/components/sidebar"
 import { useResumeCalendarReconciliation } from "@/hooks/api"
 import { THEMES, useUi } from "@/stores/ui"
 import { lazy, Suspense, useEffect } from "react"
+import { listen } from "@tauri-apps/api/event"
 import { SectionLoading } from "@/components/section-loading"
+import { ErrorBoundary } from "@/components/error-boundary"
+import { BackendStatusBanner } from "@/components/backend-status-banner"
 import { TasksView } from "@/components/tasks-view"
 
 const MatrixSection = lazy(() => import("@/components/matrix-section").then((m) => ({ default: m.MatrixSection })))
@@ -27,29 +30,53 @@ export default function App() {
   }, [theme])
 
   const section = useUi((s) => s.section)
+  const setSection = useUi((s) => s.setSection)
   useResumeCalendarReconciliation() // app resume triggers one calendar reconciliation pass
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return
+    let unlisten: (() => void) | undefined
+    listen("focus-quick-add", () => {
+      setSection("tasks")
+      window.setTimeout(() => {
+        document.getElementById("quick-add-input")?.focus()
+      }, 50)
+    })
+      .then((fn) => {
+        unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      unlisten?.()
+    }
+  }, [setSection])
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col overflow-hidden text-foreground md:flex-row">
-        <Sidebar />
-        <Suspense key={section} fallback={<SectionLoading section={section} />}>
-          {section === "journal" ? (
-            <JournalView />
-          ) : section === "second_brain" ? (
-            <SecondBrain />
-          ) : section === "insights" ? (
-            <InsightsView />
-          ) : section === "settings" ? (
-            <SettingsView />
-          ) : section === "matrix" ? (
-            <MatrixSection />
-          ) : (
-            <TasksView />
-          )}
-        </Suspense>
-        <FocusTimer />
-        <CommandPalette />
+      <div className="flex h-dvh flex-col overflow-hidden text-foreground">
+        <BackendStatusBanner />
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+          <Sidebar />
+          <ErrorBoundary key={section} scope="section">
+            <Suspense key={section} fallback={<SectionLoading section={section} />}>
+              {section === "journal" ? (
+                <JournalView />
+              ) : section === "second_brain" ? (
+                <SecondBrain />
+              ) : section === "insights" ? (
+                <InsightsView />
+              ) : section === "settings" ? (
+                <SettingsView />
+              ) : section === "matrix" ? (
+                <MatrixSection />
+              ) : (
+                <TasksView />
+              )}
+            </Suspense>
+          </ErrorBoundary>
+          <FocusTimer />
+          <CommandPalette />
+        </div>
       </div>
     </MotionConfig>
   )

@@ -6,12 +6,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class AppSettings(BaseSettings):
-    """General app configuration (env: JOURNAL_DB_PATH)."""
+    """General app configuration (env: JOURNAL_*)."""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     journal_db_path: str = "data/journal.db"
     journal_scheduled_reviews: bool = False
+    journal_api_token: str | None = None
+    journal_allow_localhost_cors: bool = True
+    journal_allowed_hosts: str = "127.0.0.1,localhost,testserver,::1"
+
+    def allowed_hosts_list(self) -> list[str]:
+        return [h.strip().lower() for h in self.journal_allowed_hosts.split(",") if h.strip()]
 
 
 class AISettings(BaseSettings):

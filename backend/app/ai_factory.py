@@ -13,8 +13,12 @@ plus describe_ai_error() for human-readable failure messages.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from weakref import WeakKeyDictionary
 
 from pydantic_ai import ModelAPIError, ModelHTTPError
 from pydantic_ai.models import Model
@@ -23,8 +27,40 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import AISettings, get_ai_settings
+from app.credentials import (
+    CredentialStoreError,
+    OSSecretStore,
+    _select_backend,
+)
 from app.models import AppSetting
 from app.util import utc_now
+
+ApiKeyStorage = Literal["keyring", "env", "database_fallback", "none"]
+_ai_keyring_backend_factory = _select_backend
+_memory_namespaces: WeakKeyDictionary[object, str] = WeakKeyDictionary()
+
+
+def _ai_secret_store(session: AsyncSession) -> OSSecretStore:
+    bind = session.get_bind()
+    engine = getattr(bind, "engine", bind)
+    url = getattr(engine, "url", None)
+    database = getattr(url, "database", None) if url is not None else None
+    if database not in (None, "", ":memory:"):
+        identity = str(Path(database).resolve())
+        namespace = hashlib.sha256(identity.encode()).hexdigest()
+    else:
+        namespace = _memory_namespaces.get(engine)
+        if namespace is None:
+            namespace = hashlib.sha256(f"memory:{id(engine)}".encode()).hexdigest()
+            try:
+                _memory_namespaces[engine] = namespace
+            except TypeError:
+                pass
+    return OSSecretStore(
+        "Journal/AI",
+        namespace,
+        backend_factory=lambda: _ai_keyring_backend_factory(),
+    )
 
 OVERRIDABLE_KEYS = ("ai_provider", "ai_model_name", "ai_fast_model_name", "ai_base_url", "ai_api_key")
 
@@ -62,20 +98,103 @@ def _reset_hint_seconds(exc: Exception) -> float | None:
     return float(total) if total > 0 else None
 
 
-async def load_ai_settings(session: AsyncSession) -> AISettings:
-    """Effective AI settings: env defaults overlaid with app_settings rows."""
+async def load_ai_settings_with_storage(session: AsyncSession) -> tuple[AISettings, ApiKeyStorage]:
+    """Effective AI settings + where the active API key is stored.
+
+    If a legacy plaintext ``ai_api_key`` exists in ``app_settings`` and the OS
+    keyring is available, it is migrated to the keyring and deleted from SQLite.
+    """
     settings = get_ai_settings().model_copy()
+    env_key = settings.ai_api_key
     rows = (
         await session.exec(select(AppSetting).where(AppSetting.key.in_(OVERRIDABLE_KEYS)))
     ).all()
+    legacy_key_row: AppSetting | None = None
     for row in rows:
-        setattr(settings, row.key, row.value)
+        if row.key == "ai_api_key":
+            legacy_key_row = row
+        else:
+            setattr(settings, row.key, row.value)
+
+    store = _ai_secret_store(session)
+    storage: ApiKeyStorage
+
+    if legacy_key_row is not None and legacy_key_row.value:
+        try:
+            await store.put_secret("ai_api_key", legacy_key_row.value)
+        except CredentialStoreError:
+            settings.ai_api_key = legacy_key_row.value
+            return settings, "database_fallback"
+        migrated_value = legacy_key_row.value
+        await session.delete(legacy_key_row)
+        await session.commit()
+        settings.ai_api_key = migrated_value
+        return settings, "keyring"
+
+    keyring_value: str | None = None
+    try:
+        keyring_value = await store.get_secret("ai_api_key")
+    except CredentialStoreError:
+        keyring_value = None
+
+    if keyring_value:
+        settings.ai_api_key = keyring_value
+        storage = "keyring"
+    elif env_key:
+        settings.ai_api_key = env_key
+        storage = "env"
+    else:
+        settings.ai_api_key = None
+        storage = "none"
+    return settings, storage
+
+
+async def load_ai_settings(session: AsyncSession) -> AISettings:
+    """Effective AI settings: env defaults overlaid with app_settings + keyring."""
+    settings, _ = await load_ai_settings_with_storage(session)
     return settings
 
 
-async def save_ai_settings(session: AsyncSession, updates: dict[str, str | None]) -> None:
-    """Upsert overrides; None/"" removes an override (falls back to env)."""
+async def save_ai_settings(
+    session: AsyncSession,
+    updates: dict[str, str | None],
+    *,
+    allow_database_fallback: bool = False,
+) -> None:
+    """Upsert overrides; None/"" removes an override (falls back to env).
+
+    ``ai_api_key`` is persisted in the OS keyring by default. If the OS keyring
+    is unavailable, it raises ``CredentialStoreError`` unless
+    ``allow_database_fallback=True`` is explicitly requested.
+    """
+    store = _ai_secret_store(session)
     for key, value in updates.items():
+        if key == "ai_api_key":
+            existing = await session.get(AppSetting, "ai_api_key")
+            if value is None or value == "":
+                try:
+                    await store.delete_secret("ai_api_key")
+                except CredentialStoreError:
+                    pass
+                if existing is not None:
+                    await session.delete(existing)
+            else:
+                try:
+                    await store.put_secret("ai_api_key", value)
+                    if existing is not None:
+                        await session.delete(existing)
+                except CredentialStoreError:
+                    if not allow_database_fallback:
+                        raise CredentialStoreError(
+                            "OS credential store unavailable. Enable database fallback explicitly to save the AI API key in SQLite."
+                        ) from None
+                    if existing is None:
+                        session.add(AppSetting(key="ai_api_key", value=value))
+                    else:
+                        existing.value = value
+                        existing.updated_at = utc_now()
+            continue
+
         existing = await session.get(AppSetting, key)
         if value is None or value == "":
             if existing is not None:
@@ -174,7 +293,16 @@ def describe_ai_error(exc: Exception) -> str:
             return "Authentication failed — check the API key for this endpoint."
         if exc.status_code == 404:
             return "Endpoint or model not found — check base URL and model name."
-        return f"Provider returned HTTP {exc.status_code}: {body[:200]}"
+        if isinstance(exc.body, dict):
+            nested = exc.body.get("error")
+            msg = (
+                nested.get("message")
+                if isinstance(nested, dict)
+                else exc.body.get("detail") or exc.body.get("message")
+            )
+            if isinstance(msg, str) and msg.strip():
+                return f"Provider returned HTTP {exc.status_code}: {msg.strip()[:160]}"
+        return f"Provider returned HTTP {exc.status_code}."
     if isinstance(exc, ModelAPIError):
         return "Could not reach the AI endpoint — is the service running?"
     name = type(exc).__name__
@@ -189,11 +317,6 @@ async def load_prompt_overrides(session: AsyncSession) -> dict[str, str]:
         await session.exec(select(AppSetting).where(AppSetting.key.in_([f"prompt_{k}" for k in PROMPT_KEYS])))
     ).all()
     return {row.key.removeprefix("prompt_"): row.value for row in rows if row.value.strip()}
-
-
-async def save_prompt_override(session: AsyncSession, agent: str, value: str | None) -> None:
-    """Set (or clear with None/"") one agent's prompt override."""
-    await save_ai_settings(session, {f"prompt_{agent}": value})
 
 
 def create_agent_model(settings: AISettings | None = None, resilient: bool = True, fast: bool = False) -> Model:
@@ -216,14 +339,18 @@ def create_agent_model(settings: AISettings | None = None, resilient: bool = Tru
             provider=AnthropicProvider(api_key=s.ai_api_key, base_url=s.ai_base_url),
         )
     else:
+        from openai import AsyncOpenAI
         from pydantic_ai.models.openai import OpenAIChatModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
+        # Disable OpenAI SDK retries so ResilientModel is the sole retry layer
+        client = AsyncOpenAI(
+            base_url=s.ai_base_url or "https://api.openai.com/v1",
+            api_key=s.ai_api_key or "not-needed",
+            max_retries=0,
+        )
         model = OpenAIChatModel(
             model_name,
-            provider=OpenAIProvider(
-                base_url=s.ai_base_url or "https://api.openai.com/v1",
-                api_key=s.ai_api_key or "not-needed",
-            ),
+            provider=OpenAIProvider(openai_client=client),
         )
     return ResilientModel(model) if resilient else model

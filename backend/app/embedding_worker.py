@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from typing import TypeVar
 
+from app.util import await_uninterruptible
+
 T = TypeVar("T")
 
 
@@ -25,18 +27,9 @@ class EmbeddingWorker:
 
     async def shutdown(self) -> None:
         self._closed = True
-        drain = asyncio.create_task(asyncio.to_thread(
-            self._executor.shutdown, wait=True, cancel_futures=True,
-        ))
-        cancelled = False
-        while not drain.done():
-            try:
-                await asyncio.shield(drain)
-            except asyncio.CancelledError:
-                cancelled = True
-        drain.result()
-        if cancelled:
-            raise asyncio.CancelledError
+        await await_uninterruptible(
+            asyncio.to_thread(self._executor.shutdown, wait=True, cancel_futures=True)
+        )
 
 
 _worker: EmbeddingWorker | None = None

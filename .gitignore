@@ -1,9 +1,11 @@
 # Python & Virtual Environments
 __pycache__/
 .pytest_cache/
+.ruff_cache/
 *.py[cod]
 *$py.class
 .venv/
+backend/.venv-packaging/
 env/
 build/
 dist/
@@ -14,7 +16,8 @@ dist/
 *.sqlite
 *.sqlite3
 data/
-*.wal
+*-wal
+*-shm
 
 # Node & Frontend
 node_modules/
@@ -49,10 +52,9 @@ Thumbs.db
 !.tauri-sysroot/extract.sh
 !.tauri-sysroot/build-appimage.sh
 
-
-.nobs/
-plan.md
 features/
+temp/
+.impeccable/
 
-# PyInstaller sidecar output (built by scripts/build-sidecar.sh / CI)
+# PyInstaller sidecar output (built by ./build-sidecar.sh / CI)
 frontend/src-tauri/binaries/

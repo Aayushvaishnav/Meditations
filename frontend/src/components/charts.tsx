@@ -30,9 +30,9 @@ export function LineChart({
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full" preserveAspectRatio="none" role="img" aria-label={label}>
       {showGrid && (
         <>
-          <line x1={pad} x2={width - pad} y1={pad} y2={pad} stroke="var(--glass-border)" strokeDasharray="4 4" />
-          <line x1={pad} x2={width - pad} y1={height / 2} y2={height / 2} stroke="var(--glass-border)" strokeDasharray="4 4" />
-          <line x1={pad} x2={width - pad} y1={height - pad} y2={height - pad} stroke="var(--glass-border)" strokeDasharray="4 4" />
+          <line x1={pad} x2={width - pad} y1={pad} y2={pad} stroke="var(--glass-border)" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+          <line x1={pad} x2={width - pad} y1={height / 2} y2={height / 2} stroke="var(--glass-border)" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+          <line x1={pad} x2={width - pad} y1={height - pad} y2={height - pad} stroke="var(--glass-border)" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
         </>
       )}
       <polygon
@@ -47,6 +47,7 @@ export function LineChart({
         strokeWidth={2}
         strokeLinejoin="round"
         strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
       />
       {points.map((p, i) => (
         <circle
@@ -56,7 +57,9 @@ export function LineChart({
           r={2.5}
           fill={color}
           opacity={0.9}
-        />
+        >
+          {p.label ? <title>{p.label}</title> : null}
+        </circle>
       ))}
     </svg>
   )

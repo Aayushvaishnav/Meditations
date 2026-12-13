@@ -29,6 +29,17 @@ export function TaskSections({
   lists: TaskList[]
 }) {
   const { sections, hasAny, visible } = useMemo(() => taskSections(tasks, scope, search), [tasks, scope, search])
+  const listBadges = useMemo(() => lists.map((l) => ({ id: l.id, name: l.name })), [lists])
+  const subtasksByParent = useMemo(() => {
+    const map = new Map<string, Task[]>()
+    for (const t of visible) {
+      if (!t.parent_id) continue
+      const bucket = map.get(t.parent_id)
+      if (bucket) bucket.push(t)
+      else map.set(t.parent_id, [t])
+    }
+    return map
+  }, [visible])
 
   if (!hasAny) {
     if (search) {
@@ -59,8 +70,6 @@ export function TaskSections({
     )
   }
 
-  const listBadges = lists.map((l) => ({ id: l.id, name: l.name }))
-
   return (
     <div className="space-y-6 px-6 pb-24">
       {sections.map((section) => (
@@ -73,7 +82,6 @@ export function TaskSections({
             {section.tasks.map((task) => (
               <motion.div
                 key={task.id}
-                layout
                 initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, scale: 0.98 }}
@@ -81,7 +89,7 @@ export function TaskSections({
               >
                 <TaskItem
                   task={task}
-                  subtasks={visible.filter((t) => t.parent_id === task.id)}
+                  subtasks={subtasksByParent.get(task.id) ?? []}
                   lists={listBadges}
                   showList={scope.kind === "smart" && (scope.id === "all" || scope.id === "today")}
                 />

@@ -14,6 +14,7 @@ jobs:
 
   build-linux:
     needs: checks
+    timeout-minutes: 45
     permissions:
       contents: write # create the draft release and upload bundles
     # The ubuntu-22.04 runner label is retired (Sept 2026), so run inside an
@@ -48,12 +49,17 @@ jobs:
             libxdo-dev libssl-dev libdbus-1-dev \
             libayatana-appindicator3-dev librsvg2-dev
 
-      - name: Verify tag matches app version
+      - name: Verify tag and Cargo.toml match app version
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(node -p "require('./frontend/src-tauri/tauri.conf.json').version")
           if [ "app-v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME != app-v$version from tauri.conf.json — bump the version or re-tag."
+            exit 1
+          fi
+          cargo_version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' frontend/src-tauri/Cargo.toml | head -1)
+          if [ "$cargo_version" != "$version" ]; then
+            echo "::error::Cargo.toml version ($cargo_version) != tauri.conf.json version ($version)."
             exit 1
           fi
 
@@ -72,7 +78,7 @@ jobs:
 
       - name: Smoke-test packaged backend
         working-directory: backend
-        run: uv run --locked --no-sync python scripts/smoke_sidecar.py ../frontend/src-tauri/binaries/meditations-backend/meditations-backend
+        run: uv run --locked --no-sync python scripts/smoke_sidecar.py --calendar-import --api-token "release-smoke-token" ../frontend/src-tauri/binaries/meditations-backend/meditations-backend
 
       - name: Test packaged CalDAV interoperability
         working-directory: backend
@@ -106,7 +112,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           python3 - <<'EOF'
-          import glob, json, os, urllib.request
+          import glob, hashlib, json, os, urllib.request
 
           repo, tag, token = os.environ["REPO"], os.environ["TAG"], os.environ["GH_TOKEN"]
           api = f"https://api.github.com/repos/{repo}"
@@ -154,15 +160,29 @@ jobs:
 
           assets = req(f"{api}/releases/{rid}/assets")
           existing = {a["name"]: a["id"] for a in assets}
+          bundle_paths = []
           for pattern in ("appimage/*.AppImage", "deb/*.deb", "rpm/*.rpm"):
-              for path in glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}"):
-                  name = os.path.basename(path)
-                  if name in existing:  # replace stale asset from a previous run
-                      req(f"{api}/releases/assets/{existing[name]}", method="DELETE")
-                  with open(path, "rb") as f:
-                      req(f"{up}/releases/{rid}/assets?name={name}", method="POST",
-                          data=f.read(), headers={**H, "Content-Type": "application/octet-stream"})
-                  print("uploaded", name)
+              bundle_paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          checksum_lines = []
+          for path in bundle_paths:
+              name = os.path.basename(path)
+              digest = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              checksum_lines.append(f"{digest.hexdigest()}  {name}\n")
+              if name in existing:  # replace stale asset from a previous run
+                  req(f"{api}/releases/assets/{existing[name]}", method="DELETE")
+              with open(path, "rb") as f:
+                  req(f"{up}/releases/{rid}/assets?name={name}", method="POST",
+                      data=f.read(), headers={**H, "Content-Type": "application/octet-stream"})
+              print("uploaded", name)
+          checksum_bytes = "".join(checksum_lines).encode("utf-8")
+          if "SHA256SUMS.txt" in existing:
+              req(f"{api}/releases/assets/{existing['SHA256SUMS.txt']}", method="DELETE")
+          req(f"{up}/releases/{rid}/assets?name=SHA256SUMS.txt", method="POST",
+              data=checksum_bytes, headers={**H, "Content-Type": "text/plain; charset=utf-8"})
+          print("uploaded SHA256SUMS.txt")
           print("DRAFT READY: release id", rid)
           EOF
 
@@ -176,11 +196,32 @@ jobs:
           npm run tauri build > /tmp/build.log 2>&1
           rc=$?
           echo "build exit=$rc log_size=$(wc -c < /tmp/build.log) disk: $(df -h / | tail -1 | awk '{print $4" free"}')"
-          { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
-            echo "---raw tail---"
-            tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
+          if [ $rc -ne 0 ]; then
+            { grep -vE "   Compiling|   Downloaded|   Blocking" /tmp/build.log | tail -c 3800
+              echo "---raw tail---"
+              tail -c 1400 /tmp/build.log; } | fold -w 700 | tail -9 | sed 's/^/::error::/'
+          fi
           exit $rc
         working-directory: frontend
+
+      - name: Generate bundle checksums (branch push or manual run)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 - <<'EOF'
+          import glob, hashlib, os
+          paths = []
+          for pattern in ("appimage/*.AppImage", "deb/*.deb", "rpm/*.rpm"):
+              paths.extend(sorted(glob.glob(f"frontend/src-tauri/target/release/bundle/{pattern}")))
+          lines = []
+          for path in paths:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {os.path.basename(path)}\n")
+          with open("frontend/src-tauri/target/release/bundle/SHA256SUMS.txt", "w", encoding="utf-8") as out:
+              out.writelines(lines)
+          EOF
 
       - name: Upload build artifacts (branch push or manual run)
         if: github.event_name == 'workflow_dispatch'
@@ -191,4 +232,5 @@ jobs:
             frontend/src-tauri/target/release/bundle/appimage/*.AppImage
             frontend/src-tauri/target/release/bundle/deb/*.deb
             frontend/src-tauri/target/release/bundle/rpm/*.rpm
+            frontend/src-tauri/target/release/bundle/SHA256SUMS.txt
           if-no-files-found: error

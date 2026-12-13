@@ -25,6 +25,7 @@ from app.models import JournalEntry, MonthlySummary, WeeklySummary
 
 EMBED_DIM = 384  # bge-small-en-v1.5
 MAX_EMBED_CHARS = 2000  # bge-small context is ~512 tokens
+EMBED_BATCH_SIZE = 16
 # fastembed bge vectors are unit-normalized -> L2 distance in [0, 2];
 # distance <= 1.0 means cosine similarity >= 0.5 (roughly "same topic").
 # Without a cutoff, tiny indexes always "match" every doc.
@@ -143,22 +144,28 @@ def journal_doc_id(day: dt.date) -> str:
 
 
 async def _execute(session: AsyncSession, sql: str, params: dict | None = None):
-    return await session.execute(text(sql), params or {})
+    return await session.exec(text(sql), params=params or {})
 
 
 async def index_document(
     session: AsyncSession, doc_id: str, kind: str, content: str,
     *, embedding_pass: EmbeddingPass | None = None,
 ) -> None:
-    """Write indexes and vector freshness in the caller's source transaction."""
+    """Compute optional embedding before writing FTS/vector rows so no SQLite write
+    lock is held across model inference."""
+    vec: list[list[float]] | None = None
+    if _vec_ready:
+        vec = await _optional_embeddings(
+            [content],
+            embedding_pass if embedding_pass is not None else EmbeddingPass(),
+        )
     await remove_document(session, doc_id)
     await _execute(session, "INSERT INTO fts_entries(content, kind, doc_id) VALUES (:c, :k, :d)", {"c": content, "k": kind, "d": doc_id})
-    await _execute(session, "INSERT INTO search_vector_state(doc_id, state) VALUES (:d, 'pending')", {"d": doc_id})
-    if _vec_ready:
-        vec = await _optional_embeddings([content], embedding_pass if embedding_pass is not None else EmbeddingPass())
-        if vec is not None:
-            await _execute(session, "INSERT INTO vec_entries(doc_id, embedding) VALUES (:d, :e)", {"d": doc_id, "e": _serialize(vec[0])})
-            await _execute(session, "UPDATE search_vector_state SET state = 'ready' WHERE doc_id = :d", {"d": doc_id})
+    if _vec_ready and vec is not None:
+        await _execute(session, "INSERT INTO vec_entries(doc_id, embedding) VALUES (:d, :e)", {"d": doc_id, "e": _serialize(vec[0])})
+        await _execute(session, "INSERT INTO search_vector_state(doc_id, state) VALUES (:d, 'ready')", {"d": doc_id})
+    else:
+        await _execute(session, "INSERT INTO search_vector_state(doc_id, state) VALUES (:d, 'pending')", {"d": doc_id})
 
 
 async def remove_document(session: AsyncSession, doc_id: str) -> None:
@@ -213,25 +220,85 @@ async def _source_documents(session: AsyncSession) -> list[tuple[str, str, str]]
     return sources
 
 
+async def _write_fts_pending(session: AsyncSession, doc_id: str, kind: str, content: str) -> None:
+    await remove_document(session, doc_id)
+    await _execute(
+        session,
+        "INSERT INTO fts_entries(content, kind, doc_id) VALUES (:c, :k, :d)",
+        {"c": content, "k": kind, "d": doc_id},
+    )
+    await _execute(
+        session,
+        "INSERT INTO search_vector_state(doc_id, state) VALUES (:d, 'pending')",
+        {"d": doc_id},
+    )
+
+
+async def _embed_pending_batches(
+    session: AsyncSession,
+    docs: list[tuple[str, str, str]],
+    embedding_pass: EmbeddingPass,
+) -> None:
+    """Compute embeddings outside any SQLite transaction, then commit vectors in short batches."""
+    if not _vec_ready or not docs:
+        return
+    for offset in range(0, len(docs), EMBED_BATCH_SIZE):
+        batch = docs[offset : offset + EMBED_BATCH_SIZE]
+        vectors = await _optional_embeddings([content for _, _, content in batch], embedding_pass)
+        if vectors is None:
+            return
+        for (doc_id, kind, content), vector in zip(batch, vectors, strict=False):
+            # Guard against concurrent saves/deletes while inference was running
+            current = (
+                await _execute(
+                    session,
+                    "SELECT kind, content FROM fts_entries WHERE doc_id = :d",
+                    {"d": doc_id},
+                )
+            ).all()
+            if current != [(kind, content)]:
+                continue
+            await _execute(session, "DELETE FROM vec_entries WHERE doc_id = :d", {"d": doc_id})
+            await _execute(
+                session,
+                "INSERT INTO vec_entries(doc_id, embedding) VALUES (:d, :e)",
+                {"d": doc_id, "e": _serialize(vector)},
+            )
+            await _execute(
+                session,
+                "UPDATE search_vector_state SET state = 'ready' WHERE doc_id = :d",
+                {"d": doc_id},
+            )
+        await session.commit()
+
+
 async def reindex(session: AsyncSession) -> dict:
-    """Replace both indexes from sources in one transaction, including orphans."""
-    # Acquire the writer lock before reading; saves cannot interleave with rebuild
+    """Rebuild FTS immediately in one short transaction, then embed vectors in off-lock batches."""
     await _execute(session, "DELETE FROM fts_entries")
     await _execute(session, "DELETE FROM search_vector_state")
     if _vec_ready:
         await _execute(session, "DELETE FROM vec_entries")
     sources = await _source_documents(session)
-    embedding_pass = EmbeddingPass()
     for doc_id, kind, content in sources:
-        await index_document(session, doc_id, kind, content, embedding_pass=embedding_pass)
-    ready = (await _execute(session, "SELECT 1 FROM search_vector_state WHERE state = 'ready' LIMIT 1")).first()
+        await _execute(
+            session,
+            "INSERT INTO fts_entries(content, kind, doc_id) VALUES (:c, :k, :d)",
+            {"c": content, "k": kind, "d": doc_id},
+        )
+        await _execute(
+            session,
+            "INSERT INTO search_vector_state(doc_id, state) VALUES (:d, 'pending')",
+            {"d": doc_id},
+        )
     await session.commit()
+
+    await _embed_pending_batches(session, sources, EmbeddingPass())
+    ready = (await _execute(session, "SELECT 1 FROM search_vector_state WHERE state = 'ready' LIMIT 1")).first()
     return {"indexed": len(sources), "semantic": bool(_vec_ready and ready)}
 
 
 async def backfill_missing(session: AsyncSession) -> int:
-    """Reconcile stale/missing FTS, orphan documents and pending vectors at startup."""
-    # Acquire the writer lock without changing FTS; reconcile a stable source snapshot
+    """Reconcile stale/missing FTS and orphans in a short transaction, then embed pending vectors off-lock."""
     await _execute(session, "DELETE FROM fts_entries WHERE 0")
     sources = await _source_documents(session)
     indexed: dict[str, list[tuple[str, str]]] = {}
@@ -247,16 +314,27 @@ async def backfill_missing(session: AsyncSession) -> int:
     for doc_id in orphans:
         await remove_document(session, doc_id)
     count = len(orphans)
-    embedding_pass = EmbeddingPass()
+
+    needs_embed: list[tuple[str, str, str]] = []
     for doc_id, kind, content in sources:
-        if (
-            indexed.get(doc_id) != [(kind, content)]
-            or doc_id not in states
-            or (_vec_ready and (states[doc_id] != "ready" or doc_id not in vectors))
-        ):
-            await index_document(session, doc_id, kind, content, embedding_pass=embedding_pass)
+        fts_stale = indexed.get(doc_id) != [(kind, content)] or doc_id not in states
+        vec_stale = _vec_ready and (states.get(doc_id) != "ready" or doc_id not in vectors)
+        if fts_stale:
+            await _write_fts_pending(session, doc_id, kind, content)
+            needs_embed.append((doc_id, kind, content))
+            count += 1
+        elif vec_stale:
+            await _execute(session, "DELETE FROM vec_entries WHERE doc_id = :d", {"d": doc_id})
+            await _execute(
+                session,
+                "UPDATE search_vector_state SET state = 'pending' WHERE doc_id = :d",
+                {"d": doc_id},
+            )
+            needs_embed.append((doc_id, kind, content))
             count += 1
     await session.commit()
+
+    await _embed_pending_batches(session, needs_embed, EmbeddingPass())
     return count
 
 

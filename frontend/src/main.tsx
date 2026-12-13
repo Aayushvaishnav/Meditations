@@ -5,6 +5,7 @@ import "./index.css"
 import App from "./App.tsx"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { resolveBackendBase } from "@/lib/backend-base"
 
 const queryClient = new QueryClient({
@@ -21,9 +22,11 @@ resolveBackendBase().then(() => {
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <App />
+          <ErrorBoundary scope="app">
+            <App />
+          </ErrorBoundary>
         </TooltipProvider>
-        <Toaster position="bottom-right" />
+        <Toaster position="bottom-left" />
       </QueryClientProvider>
     </StrictMode>,
   )

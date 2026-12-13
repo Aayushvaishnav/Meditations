@@ -64,7 +64,7 @@ async def test_failures_keep_pending_work_and_block_parent_reviews(client, monke
 
     monkeypatch.setattr(scheduler, "run_review", fail)
     with pytest.raises(HTTPException):
-        await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 1))
+        await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 1), max_lookback_days=None)
     assert calls == [("daily", "2025-12-31")]
     async with db.get_sessionmaker()() as session:
         assert {job.state for job in (await session.exec(select(ReviewJob))).all()} == {"pending"}
@@ -73,7 +73,7 @@ async def test_failures_keep_pending_work_and_block_parent_reviews(client, monke
         calls.append((kind, period))
 
     monkeypatch.setattr(scheduler, "run_review", success)
-    await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 1))
+    await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 1), max_lookback_days=None)
     assert calls[1:] == [("daily", "2025-12-31"), ("weekly", "2025-12-29"), ("monthly", "2025-12")]
 
 
@@ -188,11 +188,121 @@ def test_sidecar_enables_scheduling_and_preserves_explicit_override(monkeypatch,
         monkeypatch.delenv("JOURNAL_SCHEDULED_REVIEWS")
     monkeypatch.setenv("MEDITATIONS_PORT", "49123")
     monkeypatch.setattr(sidecar_main.threading, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: None))
-    calls = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+    configs = []
+
+    class _FakeServer:
+        def __init__(self, config):
+            self.config = config
+            self.should_exit = False
+            configs.append(config)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Server", _FakeServer)
     sidecar_main.main()
     assert os.environ["JOURNAL_SCHEDULED_REVIEWS"] == expected
-    assert calls[0]["port"] == 49123
+    assert configs[0].port == 49123
+
+
+@pytest.mark.anyio
+async def test_lookback_cap_skips_old_history(client, monkeypatch):
+    from app import review_scheduler as scheduler
+
+    async with db.get_sessionmaker()() as session:
+        session.add(JournalEntry(date=date(2025, 1, 10), raw_markdown="Very old"))
+        session.add(JournalEntry(date=date(2026, 2, 1), raw_markdown="Recent"))
+        await session.commit()
+
+    calls = []
+
+    async def run(session, kind, period):
+        calls.append((kind, period))
+
+    monkeypatch.setattr(scheduler, "run_review", run)
+    await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 2))
+    # Only the recent entry's daily/weekly/monthly are enqueued; 2025-01-10 is outside 7-day lookback
+    assert ("daily", "2025-01-10") not in calls
+    assert ("daily", "2026-02-01") in calls
+
+
+@pytest.mark.anyio
+async def test_max_jobs_per_pass_bounds_work(client, monkeypatch):
+    from app import review_scheduler as scheduler
+
+    async with db.get_sessionmaker()() as session:
+        for day_num in range(10, 15):
+            session.add(JournalEntry(date=date(2026, 2, day_num), raw_markdown=f"Day {day_num}"))
+        await session.commit()
+
+    calls = []
+
+    async def run(session, kind, period):
+        calls.append((kind, period))
+
+    monkeypatch.setattr(scheduler, "run_review", run)
+    executed_1 = await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 15))
+    assert executed_1 == 3
+    assert len(calls) == 3
+
+    executed_2 = await scheduler.run_due(db.get_sessionmaker(), date(2026, 2, 15))
+    assert executed_2 == 2
+    assert len(calls) == 5
+
+
+@pytest.mark.anyio
+async def test_serve_exponential_backoff_on_failures(client, monkeypatch):
+    import asyncio
+    from app import review_scheduler as scheduler
+
+    async def always_enabled(_session):
+        return True
+
+    async def always_fail(*_args, **_kwargs):
+        raise RuntimeError("provider down")
+
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) >= 5:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(scheduler, "get_scheduled_reviews_enabled", always_enabled)
+    monkeypatch.setattr(scheduler, "run_due", always_fail)
+    monkeypatch.setattr(scheduler.asyncio, "sleep", fake_sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler.serve(db.get_sessionmaker())
+
+    assert sleeps == [60, 120, 300, 900, 900]
+
+
+@pytest.mark.anyio
+async def test_manual_catchup_preview_and_run_endpoints(client, monkeypatch):
+    from app import review_scheduler as scheduler
+
+    async with db.get_sessionmaker()() as session:
+        session.add(JournalEntry(date=date(2025, 6, 1), raw_markdown="Old day 1"))
+        session.add(JournalEntry(date=date(2025, 6, 2), raw_markdown="Old day 2"))
+        await session.commit()
+
+    preview = client.post("/api/agents/catchup/preview")
+    assert preview.status_code == 200
+    body = preview.json()
+    assert body["pending_count"] >= 2
+    assert any(j == {"kind": "daily", "period": "2025-06-01"} for j in body["jobs"])
+
+    calls = []
+
+    async def run(session, kind, period):
+        calls.append((kind, period))
+
+    monkeypatch.setattr(scheduler, "run_review", run)
+    ran = client.post("/api/agents/catchup/run?max_jobs=2")
+    assert ran.status_code == 200
+    assert ran.json()["executed"] == 2
+    assert len(calls) == 2
 
 
 def test_standalone_scheduling_defaults_off(monkeypatch):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -10,6 +11,9 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.database_lock import DatabaseLock
+from app.util import await_uninterruptible
+
+logger = logging.getLogger(__name__)
 
 _engine: AsyncEngine | None = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
@@ -26,7 +30,9 @@ def init_engine(db_url: str) -> AsyncEngine:
 
     if _database_lock is not None:
         raise RuntimeError("Dispose the current database engine before replacing it")
-    kwargs: dict = {"poolclass": StaticPool} if _is_memory(db_url) else {}
+    kwargs: dict = {"connect_args": {"timeout": 15.0}}
+    if _is_memory(db_url):
+        kwargs["poolclass"] = StaticPool
     engine = create_async_engine(db_url, **kwargs)
     if engine.url.get_backend_name() == "sqlite" and not _is_memory(db_url):
         database = engine.url.database
@@ -39,21 +45,28 @@ def init_engine(db_url: str) -> AsyncEngine:
                 raise
             _database_lock = lock
 
+    vec_warning_logged = False
+
     @event.listens_for(engine.sync_engine, "connect")
     def _sqlite_pragmas(dbapi_connection, _connection_record):  # noqa: ANN001
+        nonlocal vec_warning_logged
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=10000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.close()
-        _load_vec_extension(dbapi_connection)
+        if not _load_vec_extension(dbapi_connection) and not vec_warning_logged:
+            vec_warning_logged = True
+            logger.warning("sqlite-vec extension unavailable; semantic search degraded to FTS-only")
 
     _engine = engine
     _sessionmaker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     return engine
 
 
-def _load_vec_extension(dbapi_connection) -> None:  # noqa: ANN001
-    """Load sqlite-vec on each pooled connection; degrade silently if unavailable."""
+def _load_vec_extension(dbapi_connection) -> bool:  # noqa: ANN001
+    """Load sqlite-vec on each pooled connection; return False if unavailable."""
     try:
         import sqlite_vec
 
@@ -61,8 +74,9 @@ def _load_vec_extension(dbapi_connection) -> None:  # noqa: ANN001
         dbapi_connection.await_(conn.enable_load_extension(True))
         dbapi_connection.await_(conn.load_extension(sqlite_vec.loadable_path()))
         dbapi_connection.await_(conn.enable_load_extension(False))
+        return True
     except Exception:  # noqa: BLE001 — search degrades to FTS-only
-        pass
+        return False
 
 
 def engine_initialized() -> bool:
@@ -99,13 +113,10 @@ async def dispose_engine() -> None:
     global _engine, _sessionmaker, _database_lock
     cancelled = False
     if _engine is not None:
-        worker = asyncio.create_task(_engine.dispose())
-        while not worker.done():
-            try:
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                cancelled = True
-        worker.result()
+        try:
+            await await_uninterruptible(_engine.dispose())
+        except asyncio.CancelledError:
+            cancelled = True
     _engine = None
     _sessionmaker = None
     if _database_lock is not None:

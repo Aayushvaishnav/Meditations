@@ -52,7 +52,7 @@ export const useFocusTimer = create<FocusTimerState>()(
       workMinutes: 25,
       breakMinutes: 5,
       taskId: null,
-      open: true,
+      open: false,
       setMode: (mode) => {
         if (mode === get().mode) return
         get().reset()
@@ -140,15 +140,21 @@ export const useFocusTimer = create<FocusTimerState>()(
     {
       name: "journal-focus-timer",
       partialize: (s) => ({
+        clock: s.clock,
+        remainderMs: s.remainderMs,
         mode: s.mode,
+        phase: s.phase,
+        running: s.running,
+        secondsLeft: s.secondsLeft,
+        elapsed: s.elapsed,
         workMinutes: s.workMinutes,
         breakMinutes: s.breakMinutes,
         taskId: s.taskId,
         open: s.open,
       }),
-      // a fresh page load starts paused; persisted countdowns are re-seeded
+      // Reconcile wall-clock progress across reloads instead of discarding active sessions
       onRehydrateStorage: () => (state) => {
-        if (state) state.reset()
+        if (state?.running) state.tick()
       },
     },
   ),

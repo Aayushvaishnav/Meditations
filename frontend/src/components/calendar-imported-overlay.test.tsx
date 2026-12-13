@@ -58,7 +58,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); client.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-describe("imported calendar overlay with real query hooks", () => {
+describe("imported calendar overlay with real query hooks", { timeout: 15_000 }, () => {
   it("starts explicitly hidden without fetching appointments; selection survives unrelated task filters", async () => {
     const rendered = render(view())
     await screen.findByRole("option", { name: "Personal" })

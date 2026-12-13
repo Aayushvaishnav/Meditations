@@ -3,19 +3,37 @@
  * Uses a plain POST + ReadableStream (EventSource can't send bodies).
  * Yields {event, data} pairs with data parsed as JSON; `signal` aborts.
  */
-import { backendBase } from "@/lib/backend-base"
+import { ApiError } from "@/api/client"
+import { backendAuthHeaders, backendBase, isBackendStopped } from "@/lib/backend-base"
+
+export interface SseFrame {
+  event: string
+  data: unknown
+}
 
 export async function* sseEvents(
   path: string,
   body: unknown,
   signal?: AbortSignal,
-): AsyncGenerator<{ event: string; data: any }> {
-  const res = await fetch(`${backendBase()}/api${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  })
+): AsyncGenerator<SseFrame> {
+  if (isBackendStopped()) {
+    throw new ApiError(0, "Local backend is stopped. Restart it from the status banner.")
+  }
+  let res: Response
+  try {
+    res = await fetch(`${backendBase()}/api${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...backendAuthHeaders(),
+      },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err
+    throw new ApiError(0, "Cannot reach the API. Is the backend running?")
+  }
   if (!res.ok || !res.body) {
     let detail = `${res.status} ${res.statusText}`
     try {
@@ -24,7 +42,7 @@ export async function* sseEvents(
     } catch {
       // non-JSON error body
     }
-    throw new Error(detail)
+    throw new ApiError(res.status, detail)
   }
 
   const reader = res.body.getReader()
@@ -33,7 +51,10 @@ export async function* sseEvents(
   try {
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) {
+        buffer += decoder.decode()
+        break
+      }
       buffer += decoder.decode(value, { stream: true })
       let idx
       while ((idx = buffer.indexOf("\n\n")) !== -1) {
@@ -43,21 +64,30 @@ export async function* sseEvents(
         if (parsed) yield parsed
       }
     }
+    if (buffer.trim()) {
+      const parsed = parseFrame(buffer)
+      if (parsed) yield parsed
+    }
   } finally {
     await reader.cancel().catch(() => {}) // never leak the body when the consumer breaks early
   }
 }
 
-function parseFrame(frame: string): { event: string; data: any } | null {
+function parseFrame(frame: string): SseFrame | null {
   let event = "message"
-  let data = ""
-  for (const line of frame.split("\n")) {
-    if (line.startsWith("event: ")) event = line.slice(7).trim()
-    else if (line.startsWith("data: ")) data += line.slice(6)
+  const dataLines: string[] = []
+  for (const rawLine of frame.split(/\r?\n/)) {
+    if (!rawLine || rawLine.startsWith(":")) continue // SSE comment / keepalive
+    if (rawLine.startsWith("event:")) event = rawLine.slice(6).trim()
+    else if (rawLine.startsWith("data:")) {
+      const val = rawLine.slice(5)
+      dataLines.push(val.startsWith(" ") ? val.slice(1) : val)
+    }
   }
-  if (!data) return null
+  if (dataLines.length === 0) return null
+  const payload = dataLines.join("\n")
   try {
-    return { event, data: JSON.parse(data) }
+    return { event, data: JSON.parse(payload) as unknown }
   } catch {
     return null
   }

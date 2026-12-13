@@ -14,7 +14,7 @@ DAY = "2026-09-14"
 
 @pytest.fixture()
 def scoring_day(client, monkeypatch):
-    async def metrics(session, day):
+    async def metrics(session, day, **_kwargs):
         return DailyMetrics(deep_work_hours=2)
 
     async def daily(*args, **kwargs):

@@ -1,5 +1,5 @@
 """HTTP controls are strict, local-only until an explicit eligible sync."""
-from app.models import CalendarConnection, CalendarLink, Task, TimeBlock
+from app.models import CalendarConnection, Task, TimeBlock
 from app import db
 
 

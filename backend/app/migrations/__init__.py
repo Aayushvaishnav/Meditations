@@ -21,7 +21,9 @@ from app.migrations.calendar_dispatches import migrate_calendar_dispatches
 from app.migrations.calendar_credentials import migrate_calendar_credentials
 from app.migrations.calendar_queue import migrate_calendar_queue
 from app.migrations.calendar_sync import migrate_calendar_sync
+from app.migrations.performance_indexes import migrate_performance_indexes
 from app.migrations.time_block_shapes import migrate_time_block_shapes
+from app.util import await_uninterruptible
 
 
 class MigrationError(RuntimeError):
@@ -100,6 +102,7 @@ MIGRATIONS: tuple[Callable[[AsyncConnection], Awaitable[None]], ...] = (
     migrate_calendar_inbound,
     migrate_task_classification,
     migrate_task_null_tags,
+    migrate_performance_indexes,
 )
 LATEST_VERSION = len(MIGRATIONS)
 
@@ -126,18 +129,11 @@ async def migrate(engine: AsyncEngine, *, checkpoint: bool = True) -> None:
                     and engine.url.database not in (None, "", ":memory:")):
                 from app.recovery import checkpoint_database
 
-                worker = asyncio.create_task(asyncio.to_thread(
-                    checkpoint_database, Path(engine.url.database), "pre-upgrade"
-                ))
-                cancelled = False
-                while not worker.done():
-                    try:
-                        await asyncio.shield(worker)
-                    except asyncio.CancelledError:
-                        cancelled = True
-                recovery_path = worker.result()
-                if cancelled:
-                    raise asyncio.CancelledError
+                recovery_path = await await_uninterruptible(
+                    asyncio.to_thread(
+                        checkpoint_database, Path(engine.url.database), "pre-upgrade"
+                    )
+                )
                 logging.getLogger(__name__).warning(
                     "Pre-upgrade database checkpoint saved: %s", recovery_path
                 )

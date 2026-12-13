@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -16,19 +17,21 @@ from app.models import DailyScore, JournalEntry, MonthlySummary, Task, WeeklySum
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.schemas import DailyScoreResponse, saved_review_action
 from app.scoring import ScoreBreakdown, compute_daily_score
-from app.score_service import score_daily_metrics
+from app.score_service import get_effective_timezone, score_daily_metrics
 from app.search import content_for, index_document
 from app.search import search as hybrid_search
 from app.sse import sse, stream_response
 from app.telemetry import collect_daily_metrics
-from app.util import monday_of, new_id, utc_now
+from app.util import day_bounds, local_today, monday_of, new_id, utc_now
 
 # Bounded Q&A context (plan §3.3 discipline: token cost stays O(1))
 ASK_MAX_SOURCES = 6
 ASK_SOURCE_CHARS = 1200
-ASK_MAX_HISTORY = 12  # render keeps the last 6 turns
+ASK_MAX_HISTORY = 20
 ASK_MAX_QUESTION = 4000
 ASSIST_SOURCE_CHARS = 6000
+ASSIST_MAX_TEXT = 20_000
+MAX_AI_TASKS = 15
 
 
 async def _request_model(session: AsyncSession, fast: bool = False):
@@ -138,12 +141,13 @@ async def _persist_daily(session: AsyncSession, day: dt.date, breakdown: ScoreBr
 
 async def _prepare_daily(session: AsyncSession, day: dt.date | None):
     """Freeze the metrics and bounded context before running either transport."""
-    day = day or utc_now().date()
+    tz_name = await get_effective_timezone(session)
+    day = day or local_today(tz_name, now=utc_now())
     entry = await session.get(JournalEntry, day)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"No journal entry for {day}; write one first.")
 
-    metrics = await collect_daily_metrics(session, day)
+    metrics = await collect_daily_metrics(session, day, tz_name=tz_name)
     breakdown = await score_daily_metrics(session, metrics)
     deps = await _daily_deps(session, day, metrics, entry)
 
@@ -208,11 +212,12 @@ async def rollup_weekly(session: AsyncSession, week_start: dt.date | None = None
     if not entries:
         raise HTTPException(status_code=404, detail=f"No journal entries in week {week_start}.")
 
+    tz_name = await get_effective_timezone(session)
     days: list[dict] = []
     scores: list[float] = []
     for entry in entries:
         stored = await session.get(DailyScore, entry.date)
-        metrics = await collect_daily_metrics(session, entry.date)
+        metrics = await collect_daily_metrics(session, entry.date, tz_name=tz_name)
         score = stored.final_score if stored else (await score_daily_metrics(session, metrics)).final_score
         scores.append(score)
         days.append(
@@ -375,7 +380,7 @@ async def decompose_task(body: DecomposeRequest, session: AsyncSession):
     )
 
     created = []
-    for i, sub in enumerate(review.subtasks):
+    for i, sub in enumerate(review.subtasks[:MAX_AI_TASKS]):
         subtask = Task(
             id=new_id(),
             title=sub.title,
@@ -400,41 +405,45 @@ class CaptureRequest(BaseModel):
 async def capture(body: CaptureRequest, session: AsyncSession):
     """Conversational capture: extract tasks from free text, register them and
     append the snippet to today's journal (plan §6.3.4)."""
+    from zoneinfo import ZoneInfo
+
+    tz_name = await get_effective_timezone(session)
+    today = local_today(tz_name, now=utc_now())
     review: agents.CaptureOutput = await _llm_call(
         agents.run_capture(
             body.text,
-            utc_now().date(),
+            today,
             model=await _request_model(session, fast=True),
             system_prompt=(await load_prompt_overrides(session)).get("capture"),
             on_usage=make_recorder(session),
         )
     )
 
+    tz_info = ZoneInfo(tz_name)
     created = []
-    for item in review.tasks:
+    warnings: list[str] = []
+    for item in review.tasks[:MAX_AI_TASKS]:
         due_utc: dt.datetime | None = None
         deadline_date = None
         if item.due_time and not item.due_date:
-            raise HTTPException(status_code=502, detail="AI returned a time without a date")
-        if item.due_date:
+            warnings.append(f"Ignored due time without date for '{item.title}'")
+        elif item.due_date:
             try:
-                # local-first assumption: the server runs on the user's machine,
-                # so naive AI-returned times are interpreted as system-local and
-                # normalized to naive UTC (the storage convention).
                 if item.due_time:
                     naive = dt.datetime.fromisoformat(f"{item.due_date}T{item.due_time}")
+                    if naive.tzinfo is None:
+                        naive = naive.replace(tzinfo=tz_info)
                     due_utc = naive.astimezone(dt.timezone.utc).replace(tzinfo=None)
                 else:
                     deadline_date = dt.date.fromisoformat(item.due_date)
-            except ValueError as exc:
-                raise HTTPException(status_code=502, detail=f"AI returned an invalid date: {item.due_date}") from exc
+            except ValueError:
+                warnings.append(f"Ignored invalid due date '{item.due_date}' for '{item.title}'")
         task = Task(id=new_id(), title=item.title, due_date=due_utc, deadline_date=deadline_date, priority=item.priority, tags=item.tags)
         session.add(task)
         created.append(task)
 
     snippet = review.journal_snippet.strip()
     if snippet:
-        today = utc_now().date()
         entry = await session.get(JournalEntry, today)
         block = f"\n\n### Captured\n{snippet}\n"
         if entry is None:
@@ -448,13 +457,18 @@ async def capture(body: CaptureRequest, session: AsyncSession):
     await session.commit()
     for task in created:
         await session.refresh(task)
-    return {"tasks": [TaskResponse.model_validate(t).model_dump() for t in created], "journal_snippet": snippet}
+    payload: dict = {"tasks": [TaskResponse.model_validate(t).model_dump() for t in created], "journal_snippet": snippet}
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 async def _briefing_data(session: AsyncSession) -> dict:
     """Overdue/due-today work + yesterday's reflection for the briefing agent."""
+    tz_name = await get_effective_timezone(session)
     now = utc_now()
-    today = now.date()
+    today = local_today(tz_name, now=now)
+    day_start, day_end = day_bounds(today, tz_name)
 
     overdue = (
         await session.exec(
@@ -464,11 +478,10 @@ async def _briefing_data(session: AsyncSession) -> dict:
             .limit(20)
         )
     ).all()
-    day_end = now.replace(hour=23, minute=59, second=59, microsecond=0)
     due_today = (
         await session.exec(
             select(Task)
-            .where(or_(and_(Task.due_date >= now.replace(hour=0, minute=0, second=0), Task.due_date <= day_end), Task.deadline_date == today), Task.status.in_(["todo", "in_progress"]))
+            .where(or_(and_(Task.due_date >= day_start, Task.due_date < day_end), Task.deadline_date == today), Task.status.in_(["todo", "in_progress"]))
             .limit(30)
         )
     ).all()
@@ -563,18 +576,18 @@ async def morning_briefing_stream(session: AsyncSession):
 
 # --- ask my second brain (plan §6.3.5): retrieval + streamed cited answer ---
 class ChatTurn(BaseModel):
-    role: str  # "user" | "assistant"
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=ASK_MAX_QUESTION)
 
 
 class AskRequest(BaseModel):
     question: str = Field(max_length=ASK_MAX_QUESTION)
-    history: list[ChatTurn] = []
+    history: list[ChatTurn] = Field(default_factory=list, max_length=ASK_MAX_HISTORY)
 
 
 class AssistRequest(BaseModel):
-    action: str  # improve | continue | summarize
-    text: str
+    action: Literal["improve", "continue", "summarize"]
+    text: str = Field(max_length=ASSIST_MAX_TEXT)
 
 
 def _citation_meta(hit) -> dict:

@@ -16,7 +16,6 @@ from pydantic_ai.models import Model, ModelRequestParameters
 import app.agents as agents
 from app.ai_factory import PROMPT_KEYS, create_agent_model
 from app.config import AISettings
-from app.models import DailyScore
 from app.routers import preferences
 from app.util import monday_of, utc_now
 
@@ -25,8 +24,8 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
     events = []
     for block in text.strip().split("\n\n"):
         lines = block.splitlines()
-        ev = next(l[7:] for l in lines if l.startswith("event: "))
-        data = json.loads(next(l[6:] for l in lines if l.startswith("data: ")))
+        ev = next(line[7:] for line in lines if line.startswith("event: "))
+        data = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
         events.append((ev, data))
     return events
 
@@ -250,9 +249,7 @@ def test_assist_stream(client, monkeypatch):
 
 def test_assist_stream_unknown_action(client):
     r = client.post("/api/agents/assist/stream", json={"action": "vibecode", "text": "x"})
-    events = parse_sse(r.text)
-    assert events[-1][0] == "error"
-    assert "unknown assist action" in events[-1][1]["message"]
+    assert r.status_code == 422
 
 
 # --- usage telemetry endpoint ---

@@ -69,6 +69,7 @@ export function useSaveJournal() {
       qc.invalidateQueries({ queryKey: ["journal", input.day] })
       qc.invalidateQueries({ queryKey: ["journal-status", input.day] })
       qc.invalidateQueries({ queryKey: ["journal-days"] })
+      qc.invalidateQueries({ queryKey: ["insights"] })
     },
   })
 }

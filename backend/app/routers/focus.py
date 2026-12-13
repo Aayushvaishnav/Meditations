@@ -2,26 +2,34 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import func, select
 
 from app.models import FocusSession, Task
 from app.routers.deps import SessionDep
 from app.schemas import FocusSessionCreate, FocusSummary
+from app.score_service import get_effective_timezone
 from app.util import day_bounds, utc_now
 
 router = APIRouter(prefix="/api/focus", tags=["focus"])
 
 
 @router.get("/sessions", response_model=list[FocusSession])
-async def list_sessions(session: SessionDep, task_id: str | None = None, on_date: date | None = None):
+async def list_sessions(
+    session: SessionDep,
+    task_id: str | None = None,
+    on_date: date | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
     q = select(FocusSession)
     if task_id is not None:
         q = q.where(FocusSession.task_id == task_id)
     if on_date is not None:
-        start, end = day_bounds(on_date)
+        tz_name = await get_effective_timezone(session)
+        start, end = day_bounds(on_date, tz_name)
         q = q.where(FocusSession.created_at >= start, FocusSession.created_at < end)
-    return (await session.exec(q.order_by(FocusSession.created_at.desc()))).all()
+    return (await session.exec(q.order_by(FocusSession.created_at.desc()).limit(limit).offset(offset))).all()
 
 
 @router.post("/sessions", response_model=FocusSession, status_code=201)
@@ -58,7 +66,8 @@ async def delete_session(session_id: str, session: SessionDep):
 
 @router.get("/summary", response_model=FocusSummary)
 async def focus_summary(session: SessionDep, on_date: date):
-    start, end = day_bounds(on_date)
+    tz_name = await get_effective_timezone(session)
+    start, end = day_bounds(on_date, tz_name)
     conditions = (FocusSession.created_at >= start, FocusSession.created_at < end)
     total_minutes = (
         await session.exec(

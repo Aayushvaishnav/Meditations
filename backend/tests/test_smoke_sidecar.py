@@ -71,41 +71,48 @@ class Handler(BaseHTTPRequestHandler):
         method = self.command
         status = 200
         data = {}
-        if path == '/api/backup' and method == 'POST':
-            backup = root / 'download.db'
-            with sqlite3.connect(backup) as connection:
-                connection.execute('CREATE TABLE lists (id TEXT PRIMARY KEY, name TEXT)')
-                connection.execute('CREATE TABLE tasks (id TEXT, title TEXT, list_id TEXT REFERENCES lists(id))')
-                for key, obj in objects.items():
-                    if key.startswith('/api/lists/'):
-                        connection.execute('INSERT INTO lists VALUES (?, ?)', (obj['id'], obj['name']))
-                    else:
-                        connection.execute('INSERT INTO tasks VALUES (?, ?, ?)',
-                                           (obj['id'], obj['title'], obj['list_id']))
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(backup.read_bytes())
-            return
         if path == '/api/health':
             data = {'status': 'bad' if MODE == 'health' else 'ok'}
-        elif method == 'POST':
-            if MODE == 'crud':
-                status, data = 500, {'detail': 'broken create'}
-            else:
-                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                data['id'] = 'list' if path == '/api/lists' else 'task'
-                objects[path + '/' + data['id']] = data
-                status = 201
-        elif path not in objects:
-            status, data = 404, {'detail': 'not found'}
-        elif method == 'DELETE':
-            del objects[path]
-            status = 204
-        elif method == 'PATCH':
-            objects[path].update(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            data = objects[path]
         else:
-            data = objects[path]
+            expected_token = os.environ.get('JOURNAL_API_TOKEN')
+            if expected_token and self.headers.get('Authorization') != f'Bearer {expected_token}':
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(json.dumps({'detail': 'Unauthorized'}).encode())
+                return
+            if path == '/api/backup' and method == 'POST':
+                backup = root / 'download.db'
+                with sqlite3.connect(backup) as connection:
+                    connection.execute('CREATE TABLE lists (id TEXT PRIMARY KEY, name TEXT)')
+                    connection.execute('CREATE TABLE tasks (id TEXT, title TEXT, list_id TEXT REFERENCES lists(id))')
+                    for key, obj in objects.items():
+                        if key.startswith('/api/lists/'):
+                            connection.execute('INSERT INTO lists VALUES (?, ?)', (obj['id'], obj['name']))
+                        else:
+                            connection.execute('INSERT INTO tasks VALUES (?, ?, ?)',
+                                               (obj['id'], obj['title'], obj['list_id']))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(backup.read_bytes())
+                return
+            if method == 'POST':
+                if MODE == 'crud':
+                    status, data = 500, {'detail': 'broken create'}
+                else:
+                    data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                    data['id'] = 'list' if path == '/api/lists' else 'task'
+                    objects[path + '/' + data['id']] = data
+                    status = 201
+            elif path not in objects:
+                status, data = 404, {'detail': 'not found'}
+            elif method == 'DELETE':
+                del objects[path]
+                status = 204
+            elif method == 'PATCH':
+                objects[path].update(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+                data = objects[path]
+            else:
+                data = objects[path]
         self.send_response(status)
         self.end_headers()
         if status != 204:
@@ -154,4 +161,10 @@ def test_failures_report_logs_and_cleanup(fake_sidecar, mode, message):
         module.smoke(binary, startup_timeout=0.5 if mode in ('timeout', 'kill') else 3)
     assert message in str(error.value)
     assert 'child diagnostic marker' in str(error.value)
+    check_cleanup(record)
+
+
+def test_smoke_enforces_bearer_auth_when_api_token_set(fake_sidecar):
+    binary, record = fake_sidecar('success')
+    module.smoke(binary, startup_timeout=3, api_token='test-sidecar-secret')
     check_cleanup(record)

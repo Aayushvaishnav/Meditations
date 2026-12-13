@@ -22,7 +22,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_ai import Agent
 from pydantic_ai.usage import RunUsage
 
@@ -75,8 +75,15 @@ class MonthlyReviewOutput(BaseModel):
 
 class SubtaskItem(BaseModel):
     title: str
-    estimated_minutes: int = Field(ge=5, le=240)
+    estimated_minutes: int = Field(default=30, ge=5, le=240)
     priority: int = Field(default=0, ge=0, le=3)
+
+    @field_validator("estimated_minutes", mode="before")
+    @classmethod
+    def _clamp_minutes(cls, value: object) -> object:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return max(5, min(240, int(round(value))))
+        return value
 
 
 class DecompositionOutput(BaseModel):
@@ -106,10 +113,6 @@ class BriefingOutput(BaseModel):
     top_focus: list[str] = Field(description="The Top 3 priorities for today, each one concrete sentence")
     recommendations: list[BriefingRecommendation] = Field(default_factory=list)
     reasoning: str = Field(default="", description="Why these three, referencing capacity and carry-over")
-
-
-class AssistOutput(BaseModel):
-    text: str = Field(description="The rewritten/continued/summarized journal text in markdown")
 
 
 # --- dependencies / prompt context ---

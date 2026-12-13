@@ -26,6 +26,7 @@ calendar-test = [
 ]
 dev = [
     "pytest>=8.3.0",
+    "ruff>=0.17.7",
 ]
 packaging = [
     "pyinstaller>=6.22.3",
@@ -35,3 +36,14 @@ packaging = [
 testpaths = ["tests"]
 addopts = "-q"
 pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B"]
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["F811"]

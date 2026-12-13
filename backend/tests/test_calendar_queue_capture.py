@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from app import migrations
-from app.models import CalendarConnection, CalendarLink, TimeBlock
+from app.models import CalendarConnection, TimeBlock
 
 
 @pytest.fixture

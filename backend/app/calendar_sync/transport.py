@@ -1,45 +1,31 @@
 """Credential-scoped CalDAV clients; no environment authentication or proxies."""
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from ipaddress import ip_address
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import httpx
+
+from app.url_validation import validate_http_url
 
 from .adapter import CalDAVAdapter
 
 if TYPE_CHECKING:
     from .credentials import Credentials
 
+CALDAV_TIMEOUT = httpx.Timeout(connect=10.0, read=30.0, write=15.0, pool=10.0)
+
 
 def normalize_server_url(server_url: str, *, allow_insecure_http: bool = False) -> str:
     """Validate a server URL; remote plaintext requires explicit caller consent."""
-    message = "CalDAV server URL must be HTTP(S), without credentials, query, fragment, or controls"
-    if not isinstance(server_url, str) or any(ord(c) <= 32 or ord(c) == 127 for c in unquote(server_url)):
-        raise ValueError(message)
-    try:
-        parts = urlsplit(server_url)
-        port = parts.port
-        host = parts.hostname
-        if (parts.scheme not in {"http", "https"} or not host
-                or parts.username is not None or parts.password is not None
-                or "?" in server_url or "#" in server_url or "\\" in server_url):
-            raise ValueError(message)
-        loopback = host.lower() == "localhost"
-        try:
-            loopback = loopback or ip_address(host).is_loopback
-        except ValueError:
-            pass
-        if parts.scheme == "http" and not loopback and not allow_insecure_http:
-            raise ValueError("Remote plaintext CalDAV requires explicit permission")
-        hostname = host.lower()
-        authority = f"[{hostname}]" if ":" in hostname else hostname
-        if port is not None:
-            authority += f":{port}"
-        return urlunsplit((parts.scheme, authority, parts.path or "/", "", ""))
-    except ValueError:
-        raise ValueError(message) from None
+    return validate_http_url(
+        server_url,
+        allow_insecure_http=allow_insecure_http,
+        allow_loopback_http=True,
+        allow_query=False,
+        error_message="CalDAV server URL must be HTTP(S), without credentials, query, fragment, or controls",
+        insecure_message="Remote plaintext CalDAV requires explicit permission",
+    )
 
 
 def same_origin(first: str, second: str) -> bool:
@@ -67,7 +53,7 @@ async def open_adapter(
         raise ValueError("Unsupported CalDAV authentication type")
     auth = auth_classes[credentials.auth_type](credentials.username, credentials.password)
     async with httpx.AsyncClient(
-        auth=auth, trust_env=False, follow_redirects=False, timeout=None,
+        auth=auth, trust_env=False, follow_redirects=False, timeout=CALDAV_TIMEOUT,
         verify=True, transport=transport,
     ) as client:
         yield CalDAVAdapter(url, client)

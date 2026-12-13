@@ -25,6 +25,7 @@ def project(rows, start, end):
     from app.calendar_import.overlay import ProjectionError, _interval, _value
     groups = {}
     output, failures = [], []
+    parsed_calendars: dict[str, tuple[Calendar, dict, list]] = {}
     for common, content, index in rows:
         groups.setdefault(common['uid'], []).append((common, content, index))
     for entries in groups.values():
@@ -32,10 +33,17 @@ def project(rows, start, end):
         try:
             parsed = []
             for common, content, index in entries:
-                cal = Calendar.from_ical(content.removeprefix('\ufeff'))
-                zones = {str(z['TZID']): z.to_tz(lookup_tzid=False)
-                         for z in cal.subcomponents if z.name == 'VTIMEZONE'}
-                raw = event_properties(content.removeprefix('\ufeff'))[index]
+                cached = parsed_calendars.get(content)
+                if cached is None:
+                    cleaned = content.removeprefix('\ufeff')
+                    cal = Calendar.from_ical(cleaned)
+                    zones = {str(z['TZID']): z.to_tz(lookup_tzid=False)
+                             for z in cal.subcomponents if z.name == 'VTIMEZONE'}
+                    raw_all = event_properties(cleaned)
+                    cached = (cal, zones, raw_all)
+                    parsed_calendars[content] = cached
+                cal, zones, raw_all = cached
+                raw = raw_all[index]
                 comp = cal.subcomponents[index]
                 if comp.errors:
                     raise ProjectionError('invalid_component')
@@ -68,19 +76,26 @@ def project(rows, start, end):
                 is_date = not isinstance(dtstart, datetime)
                 seed = datetime.combine(dtstart, time()) if is_date else dtstart
                 dates = {seed}
-                def source_value(value, property_params):
+                def source_value(
+                    value,
+                    property_params,
+                    _dtstart=dtstart,
+                    _is_date=is_date,
+                    _zones=zones,
+                    _seed=seed,
+                ):
                     if isinstance(value, tuple):
                         raise ProjectionError('unsupported_recurrence')
-                    if isinstance(value, datetime) != isinstance(dtstart, datetime):
+                    if isinstance(value, datetime) != isinstance(_dtstart, datetime):
                         raise ProjectionError('unsupported_recurrence')
-                    if is_date:
+                    if _is_date:
                         return datetime.combine(value, time())
                     if property_params.get('TZID'):
                         zone_id = str(property_params['TZID'])
-                        value = value.replace(tzinfo=zones.get(zone_id) or ZoneInfo(zone_id))
-                    if (value.tzinfo is None) != (seed.tzinfo is None):
+                        value = value.replace(tzinfo=_zones.get(zone_id) or ZoneInfo(zone_id))
+                    if (value.tzinfo is None) != (_seed.tzinfo is None):
                         raise ProjectionError('unsupported_recurrence')
-                    return value.astimezone(seed.tzinfo) if value.tzinfo else value
+                    return value.astimezone(_seed.tzinfo) if value.tzinfo else value
                 rules = comp.get('RRULE', [])
                 if not isinstance(rules, list):
                     rules = [rules]
@@ -116,8 +131,8 @@ def project(rows, start, end):
                         if value.date() > end + timedelta(days=2):
                             break
                         dates.add(value)
-                def values(key):
-                    props = comp.get(key, [])
+                def values(key, _comp=comp):
+                    props = _comp.get(key, [])
                     if not isinstance(props, list):
                         props = [props]
                     result = set()

@@ -3,13 +3,14 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, text
+from sqlalchemy import func, or_
 from app.document_status import JournalDocumentStatus, journal_document_status
 from sqlmodel import SQLModel, select
 
 from app.models import FocusSession, Habit, HabitLog, JournalEntry, Task
 from app.routers.deps import SessionDep
 from app.schemas import JournalUpsert
+from app.score_service import get_effective_timezone
 from app.search import index_document, journal_doc_id, remove_document
 from app.telemetry import collect_daily_metrics
 from app.util import day_bounds, utc_now
@@ -64,16 +65,20 @@ async def list_entry_days(
     journal calendar dots."""
     rows = (
         await session.exec(
-            select(JournalEntry)
-            .where(JournalEntry.date >= start, JournalEntry.date <= end)
+            select(JournalEntry.date, JournalEntry.mood, JournalEntry.energy)
+            .where(
+                JournalEntry.date >= start,
+                JournalEntry.date <= end,
+                or_(
+                    func.trim(JournalEntry.raw_markdown, " \t\n\r\u00a0") != "",
+                    JournalEntry.mood.is_not(None),
+                    JournalEntry.energy.is_not(None),
+                ),
+            )
             .order_by(JournalEntry.date.desc())
         )
     ).all()
-    return [
-        JournalDay(date=e.date, mood=e.mood, energy=e.energy)
-        for e in rows
-        if e.raw_markdown.strip() or e.mood is not None or e.energy is not None
-    ]
+    return [JournalDay(date=d, mood=mood, energy=energy) for d, mood, energy in rows]
 
 
 @router.get("/{day}/status", response_model=JournalDocumentStatus)
@@ -83,8 +88,6 @@ async def get_document_status(day: date, session: SessionDep):
 
 @router.post("/{day}/reindex", response_model=JournalDocumentStatus)
 async def reindex_entry(day: date, session: SessionDep):
-    # Take the writer lock before reading; a concurrent save must not be overwritten
-    await session.execute(text("DELETE FROM fts_entries WHERE 0"))
     entry = await session.get(JournalEntry, day)
     if entry is not None and entry.raw_markdown.strip():
         await index_document(session, journal_doc_id(day), "journal", entry.raw_markdown)
@@ -128,7 +131,8 @@ async def upsert_entry(day: date, payload: JournalUpsert, session: SessionDep):
         entry.energy = payload.energy
         entry.updated_at = utc_now()
 
-    metrics = await collect_daily_metrics(session, day)
+    tz_name = await get_effective_timezone(session)
+    metrics = await collect_daily_metrics(session, day, tz_name=tz_name)
     entry.hours_deep_work = metrics.deep_work_hours
     entry.tasks_planned = metrics.tasks_planned
     entry.tasks_done = metrics.tasks_completed
@@ -150,8 +154,9 @@ async def delete_entry(day: date, session: SessionDep):
 
 @router.get("/{day}/activity", response_model=JournalActivity)
 async def get_activity(day: date, session: SessionDep):
-    start, end = day_bounds(day)
-    metrics = await collect_daily_metrics(session, day)
+    tz_name = await get_effective_timezone(session)
+    start, end = day_bounds(day, tz_name)
+    metrics = await collect_daily_metrics(session, day, tz_name=tz_name)
 
     done_rows = (
         await session.exec(
@@ -165,14 +170,6 @@ async def get_activity(day: date, session: SessionDep):
         )
     ).all()
 
-    focus_minutes = (
-        await session.exec(
-            select(func.coalesce(func.sum(FocusSession.duration_minutes), 0)).where(
-                FocusSession.created_at >= start,
-                FocusSession.created_at < end,
-            )
-        )
-    ).one()
     focus_sessions = (
         await session.exec(
             select(func.count(FocusSession.id)).where(
@@ -181,6 +178,7 @@ async def get_activity(day: date, session: SessionDep):
             )
         )
     ).one()
+    focus_minutes = int(round(metrics.deep_work_hours * 60))
 
     scheduled = (
         await session.exec(

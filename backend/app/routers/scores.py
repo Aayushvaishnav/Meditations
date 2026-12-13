@@ -10,7 +10,7 @@ from app.routers.deps import SessionDep
 from app.scoring import (
     ScoreBreakdown,
 )
-from app.score_service import score_daily_metrics
+from app.score_service import get_effective_timezone, score_daily_metrics
 from app.telemetry import collect_daily_metrics
 
 router = APIRouter(prefix="/api/scores", tags=["scores"])
@@ -53,7 +53,8 @@ async def get_daily_score(
 
     Persistence of daily_scores rows happens with the daily agent (Phase 4).
     """
-    metrics = await collect_daily_metrics(session, day)
+    tz_name = await get_effective_timezone(session)
+    metrics = await collect_daily_metrics(session, day, tz_name=tz_name)
 
     stored = await session.get(DailyScore, day)
     if stored is not None:
