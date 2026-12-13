@@ -16,9 +16,12 @@ class ExistingSource(BaseModel):
     source_id: str
 
 
+MAX_ICS_IMPORT_CHARS = 5_000_000
+
+
 class ImportRequest(BaseModel):
     target: Annotated[NewSource | ExistingSource, Field(discriminator='kind')]
-    content: str
+    content: str = Field(max_length=MAX_ICS_IMPORT_CHARS)
 
 
 class ImportResult(BaseModel):

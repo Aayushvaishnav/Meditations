@@ -80,9 +80,11 @@ async def test_client_policy(monkeypatch):
     async with open_adapter("https://calendar.example", credentials(), transport=httpx.MockTransport(lambda _: httpx.Response(302, headers={"location": "https://other.example"}))) as adapter:
         with pytest.raises(ProtocolError):
             await adapter.discover_calendars()
+    from app.calendar_sync.transport import CALDAV_TIMEOUT
+
     assert options["trust_env"] is False
     assert options["follow_redirects"] is False
-    assert options["timeout"] is None
+    assert options["timeout"] == CALDAV_TIMEOUT
     assert options["verify"] is True
     assert isinstance(options["auth"], httpx.BasicAuth)
 

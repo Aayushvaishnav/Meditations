@@ -45,7 +45,11 @@ export function useAppPrefs(enabled: boolean) {
 export function useSaveAppPrefs() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { target_deep_work_hours?: number }) => api.put<AppPrefs>("/settings/app", input),
+    mutationFn: (input: {
+      target_deep_work_hours?: number
+      scheduled_reviews_enabled?: boolean
+      review_max_lookback_days?: number
+    }) => api.put<AppPrefs>("/settings/app", input),
     onSuccess: (data) => {
       qc.setQueryData(["app-prefs"], data)
       return Promise.all([

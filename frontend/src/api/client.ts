@@ -1,4 +1,4 @@
-import { backendBase } from "@/lib/backend-base"
+import { backendAuthHeaders, backendBase, isBackendStopped } from "@/lib/backend-base"
 
 export class ApiError extends Error {
   readonly status: number
@@ -10,11 +10,19 @@ export class ApiError extends Error {
 }
 
 async function requestResponse(path: string, init?: RequestInit): Promise<Response> {
+  if (isBackendStopped()) {
+    throw new ApiError(0, "Local backend is stopped. Restart it from the status banner.")
+  }
+  const base = backendBase()
   let res: Response
   try {
-    res = await fetch(`${backendBase()}/api${path}`, {
-      headers: { "Content-Type": "application/json" },
+    res = await fetch(`${base}/api${path}`, {
       ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...backendAuthHeaders(),
+        ...(init?.headers ?? {}),
+      },
     })
   } catch {
     throw new ApiError(0, "Cannot reach the API. Is the backend running?")

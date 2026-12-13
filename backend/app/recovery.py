@@ -55,10 +55,23 @@ def _copy(source: Path, target: Path) -> None:
             _validate(dst)
 
 
-def checkpoint_database(source: Path, reason: str) -> Path:
+def _prune_checkpoints(directory: Path, prefix: str, keep: int) -> None:
+    if keep < 1:
+        return
+    matches = sorted(
+        (p for p in directory.glob(f"{prefix}*.db") if p.is_file()),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    for stale in matches[keep:]:
+        stale.unlink(missing_ok=True)
+
+
+def checkpoint_database(source: Path, reason: str, *, keep: int = 3) -> Path:
     """Save a consistent, mode-0600 snapshot; caller owns any writer lock.
 
     ``reason`` labels the operation in the unique snapshot filename.
+    Retains the newest ``keep`` checkpoints for the same ``reason``.
     This helper never migrates and is safe inside the migration entry point.
     """
     source = Path(source)
@@ -67,12 +80,14 @@ def checkpoint_database(source: Path, reason: str) -> Path:
     directory = source.parent / "recovery"
     directory.mkdir(mode=0o700, exist_ok=True)
     os.chmod(directory, 0o700)
-    target = _private_file(directory, f"checkpoint-{quote(reason, safe='')}-")
+    prefix = f"checkpoint-{quote(reason, safe='')}-"
+    target = _private_file(directory, prefix)
     try:
         _copy(source, target)
     except BaseException:
         target.unlink(missing_ok=True)
         raise
+    _prune_checkpoints(directory, prefix, keep)
     return target
 
 

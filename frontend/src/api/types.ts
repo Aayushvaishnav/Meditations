@@ -149,12 +149,15 @@ export interface SearchHit {
   sources: string[]
 }
 
+export type ApiKeyStorage = "keyring" | "env" | "database_fallback" | "none"
+
 export interface AISettingsView {
   provider: string
   model_name: string
   fast_model_name: string | null
   base_url: string | null
   api_key_set: boolean
+  api_key_storage?: ApiKeyStorage
 }
 
 export interface AIConnectionTest {
@@ -167,6 +170,9 @@ export interface AIConnectionTest {
 
 export interface AppPrefs {
   target_deep_work_hours: number
+  scheduled_reviews_enabled?: boolean
+  review_max_lookback_days?: number
+  pending_review_jobs?: number
 }
 
 export interface DailyScoreResponse {

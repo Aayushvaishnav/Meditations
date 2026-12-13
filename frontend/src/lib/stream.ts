@@ -3,16 +3,22 @@
  * Uses a plain POST + ReadableStream (EventSource can't send bodies).
  * Yields {event, data} pairs with data parsed as JSON; `signal` aborts.
  */
-import { backendBase } from "@/lib/backend-base"
+import { backendAuthHeaders, backendBase, isBackendStopped } from "@/lib/backend-base"
 
 export async function* sseEvents(
   path: string,
   body: unknown,
   signal?: AbortSignal,
 ): AsyncGenerator<{ event: string; data: any }> {
+  if (isBackendStopped()) {
+    throw new Error("Local backend is stopped. Restart it from the status banner.")
+  }
   const res = await fetch(`${backendBase()}/api${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...backendAuthHeaders(),
+    },
     body: JSON.stringify(body),
     signal,
   })

@@ -15,6 +15,7 @@ from app.util import normalize_dt
 from app.task_deadlines import Deadline, DeadlineInput, NoDeadline, deadline_value
 from app.models import TaskFields
 from app.scoring import DailyMetrics
+from app.url_validation import validate_http_url
 
 TaskStatus = Literal["todo", "in_progress", "completed", "canceled"]
 FocusType = Literal["pomodoro", "stopwatch"]
@@ -150,11 +151,26 @@ class JournalUpsert(SQLModel):
 
 # --- AI settings ---
 class AISettingsUpdate(SQLModel):
-    provider: str | None = None
+    provider: Literal["openai_compatible", "openai", "anthropic", ""] | None = None
     model_name: str | None = None
     fast_model_name: str | None = None
     base_url: str | None = None
     api_key: str | None = None
+    allow_database_fallback: bool = False
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        validate_http_url(
+            value,
+            allow_insecure_http=False,
+            allow_loopback_http=True,
+            allow_query=False,
+            block_link_local=True,
+        )
+        return value
 
 
 class TaskResponse(TaskFields):

@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import math
+import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.webhooks import capture as webhook_capture
 from app.webhooks.router import router as webhook_router
@@ -109,14 +112,148 @@ async def _validation_exception_handler(_request: Request, exc: RequestValidatio
         content={"detail": _sanitize_json_value(jsonable_encoder(exc.errors()))},
     )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["tauri://localhost", "http://tauri.localhost"],
-    # dev servers may drift ports (5173 busy -> 5174, ...); allow any localhost port
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
-    allow_methods=["*"],
-    allow_headers=["*"],
+_TAURI_ORIGINS = (
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
 )
+_LOCALHOST_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
+_STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _extract_host(raw_host: str) -> str:
+    host = raw_host.strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        if end != -1:
+            return host[1:end]
+        return host
+    return host.split(":", 1)[0]
+
+
+def _is_allowed_origin(origin: str, *, allow_localhost: bool) -> bool:
+    if not origin:
+        return False
+    if origin in _TAURI_ORIGINS:
+        return True
+    if allow_localhost and _LOCALHOST_ORIGIN_RE.match(origin):
+        return True
+    return False
+
+
+class DynamicTrustedHostMiddleware:
+    """Rejects requests with unexpected Host headers (DNS rebinding defense)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            settings = get_app_settings()
+            allowed_fn = getattr(settings, "allowed_hosts_list", None)
+            allowed = allowed_fn() if callable(allowed_fn) else ["127.0.0.1", "localhost", "testserver", "::1"]
+            if "*" not in allowed:
+                raw_host = ""
+                for key, value in scope.get("headers", ()):
+                    if key == b"host":
+                        raw_host = value.decode("latin-1")
+                        break
+                host = _extract_host(raw_host)
+                if host not in allowed:
+                    response = PlainTextResponse("Invalid host header", status_code=400)
+                    await response(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+class DynamicCORSMiddleware:
+    """Switches between dev (localhost allowed) and packaged (Tauri-only) CORS."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+        self._dev = CORSMiddleware(
+            app,
+            allow_origins=list(_TAURI_ORIGINS),
+            allow_origin_regex=_LOCALHOST_ORIGIN_RE.pattern,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+        self._prod = CORSMiddleware(
+            app,
+            allow_origins=list(_TAURI_ORIGINS),
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        allow_local = getattr(get_app_settings(), "journal_allow_localhost_cors", True)
+        delegate = self._dev if allow_local else self._prod
+        await delegate(scope, receive, send)
+
+
+class ApiSecurityMiddleware:
+    """Enforces per-launch Bearer auth (when configured) and CSRF Sec-Fetch-Site checks."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = scope.get("method", "GET").upper()
+        path = scope.get("path", "")
+        if method == "OPTIONS" or (method == "GET" and path == "/api/health") or not path.startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.lower(): v.decode("latin-1") for k, v in scope.get("headers", ())}
+        settings = get_app_settings()
+        token = (getattr(settings, "journal_api_token", None) or "").strip()
+        authenticated = False
+
+        if token:
+            auth = headers.get(b"authorization", "")
+            prefix = "Bearer "
+            if not auth.startswith(prefix) or not hmac.compare_digest(auth[len(prefix):], token):
+                response = JSONResponse(
+                    status_code=401,
+                    content={"detail": "Unauthorized"},
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await response(scope, receive, send)
+                return
+            authenticated = True
+
+        if not authenticated and method in _STATE_CHANGING_METHODS:
+            sec_fetch_site = headers.get(b"sec-fetch-site", "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                origin = headers.get(b"origin", "").strip()
+                allow_local = getattr(settings, "journal_allow_localhost_cors", True)
+                if not _is_allowed_origin(origin, allow_localhost=allow_local):
+                    response = JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-site state-changing request blocked"},
+                    )
+                    await response(scope, receive, send)
+                    return
+
+        await self.app(scope, receive, send)
+
+
+# Middleware order (Starlette wraps last-added outermost):
+# 1. DynamicTrustedHostMiddleware (outermost: blocks bad Host before CORS/auth)
+# 2. DynamicCORSMiddleware (middle: handles OPTIONS + attaches CORS headers on errors)
+# 3. ApiSecurityMiddleware (inner: enforces Bearer token + CSRF check)
+app.add_middleware(ApiSecurityMiddleware)
+app.add_middleware(DynamicCORSMiddleware)
+app.add_middleware(DynamicTrustedHostMiddleware)
 
 for router in (
     webhook_router,
@@ -144,3 +281,12 @@ for router in (
 @app.get("/api/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.post("/api/internal/shutdown")
+async def internal_shutdown(request: Request) -> dict[str, str]:
+    trigger = getattr(request.app.state, "request_shutdown", None)
+    if trigger is None:
+        raise HTTPException(status_code=404, detail="Shutdown endpoint is only active in sidecar mode")
+    trigger()
+    return {"status": "shutting_down"}

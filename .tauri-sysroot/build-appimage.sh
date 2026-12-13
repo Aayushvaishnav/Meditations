@@ -20,7 +20,9 @@ fetch "linuxdeploy-plugin-gtk.sh" "https://raw.githubusercontent.com/tauri-apps/
 [ -d "$APPDIR" ] || { echo "AppDir missing - run the tauri build first"; exit 1; }
 mkdir -p "$APPDIR/usr/lib"
 
-BIN="$APPDIR/usr/bin/app"
+BIN="$APPDIR/usr/bin/meditations"
+[ -f "$BIN" ] || BIN="$APPDIR/usr/bin/app"
+[ -f "$BIN" ] || BIN="$APPDIR/meditations"
 [ -f "$BIN" ] || BIN="$APPDIR/app"
 
 # glibc-family libs must never be bundled into an AppImage

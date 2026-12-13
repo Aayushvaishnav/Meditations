@@ -37,6 +37,28 @@ def client():
 
 
 @pytest.fixture(autouse=True)
+def isolate_ai_keyring(monkeypatch):
+    """Use an in-memory keyring for AI API keys so tests never touch the host vault."""
+    from app import ai_factory
+
+    secrets: dict[tuple[str, str], str] = {}
+
+    class _MemoryKeyring:
+        def get_password(self, service: str, username: str) -> str | None:
+            return secrets.get((service, username))
+
+        def set_password(self, service: str, username: str, password: str) -> None:
+            secrets[(service, username)] = password
+
+        def delete_password(self, service: str, username: str) -> None:
+            secrets.pop((service, username), None)
+
+    backend = _MemoryKeyring()
+    monkeypatch.setattr(ai_factory, "_ai_keyring_backend_factory", lambda: backend)
+    yield secrets
+
+
+@pytest.fixture(autouse=True)
 def isolate_webhook_worker(monkeypatch):
     from app.webhooks import service
 

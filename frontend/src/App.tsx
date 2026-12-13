@@ -7,6 +7,7 @@ import { THEMES, useUi } from "@/stores/ui"
 import { lazy, Suspense, useEffect } from "react"
 import { SectionLoading } from "@/components/section-loading"
 import { ErrorBoundary } from "@/components/error-boundary"
+import { BackendStatusBanner } from "@/components/backend-status-banner"
 import { TasksView } from "@/components/tasks-view"
 
 const MatrixSection = lazy(() => import("@/components/matrix-section").then((m) => ({ default: m.MatrixSection })))
@@ -32,27 +33,30 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-dvh flex-col overflow-hidden text-foreground md:flex-row">
-        <Sidebar />
-        <ErrorBoundary key={section} scope="section">
-          <Suspense key={section} fallback={<SectionLoading section={section} />}>
-            {section === "journal" ? (
-              <JournalView />
-            ) : section === "second_brain" ? (
-              <SecondBrain />
-            ) : section === "insights" ? (
-              <InsightsView />
-            ) : section === "settings" ? (
-              <SettingsView />
-            ) : section === "matrix" ? (
-              <MatrixSection />
-            ) : (
-              <TasksView />
-            )}
-          </Suspense>
-        </ErrorBoundary>
-        <FocusTimer />
-        <CommandPalette />
+      <div className="flex h-dvh flex-col overflow-hidden text-foreground">
+        <BackendStatusBanner />
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+          <Sidebar />
+          <ErrorBoundary key={section} scope="section">
+            <Suspense key={section} fallback={<SectionLoading section={section} />}>
+              {section === "journal" ? (
+                <JournalView />
+              ) : section === "second_brain" ? (
+                <SecondBrain />
+              ) : section === "insights" ? (
+                <InsightsView />
+              ) : section === "settings" ? (
+                <SettingsView />
+              ) : section === "matrix" ? (
+                <MatrixSection />
+              ) : (
+                <TasksView />
+              )}
+            </Suspense>
+          </ErrorBoundary>
+          <FocusTimer />
+          <CommandPalette />
+        </div>
       </div>
     </MotionConfig>
   )

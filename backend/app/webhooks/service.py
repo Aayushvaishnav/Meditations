@@ -11,7 +11,7 @@ from uuid import uuid4
 import httpx
 from sqlalchemy import select
 
-from app.calendar_sync.credentials import OSCredentialStore, CredentialStore
+from app.credentials import CredentialStore, OSCredentialStore, database_namespace_hash
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.models import WebhookDelivery, WebhookEndpoint, utc_now
@@ -74,7 +74,10 @@ class Service:
                         hashlib.sha256,
                     ).hexdigest()
                     async with httpx.AsyncClient(
-                        transport=self.transport, follow_redirects=False
+                        transport=self.transport,
+                        follow_redirects=False,
+                        trust_env=False,
+                        timeout=httpx.Timeout(10.0),
                     ) as client:
                         response = await client.post(
                             endpoint.url,
@@ -112,14 +115,15 @@ class Service:
 def create_service(
     engine: AsyncEngine, sessions: async_sessionmaker[AsyncSession]
 ) -> Service:
-    database = engine.url.database
-    identity = (
-        str(Path(database).resolve())
-        if database not in (None, "", ":memory:")
-        else str(uuid4())
+    namespace = "webhook:" + database_namespace_hash(engine)
+    return Service(
+        sessions,
+        OSCredentialStore(
+            namespace,
+            namespace_prefix="Journal/Webhooks",
+            legacy_namespace_prefix="Journal/CalDAV",
+        ),
     )
-    namespace = "webhook:" + hashlib.sha256(identity.encode()).hexdigest()
-    return Service(sessions, OSCredentialStore(namespace))
 
 
 async def serve(service: Service) -> None:
