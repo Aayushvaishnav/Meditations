@@ -184,6 +184,7 @@ export function SecondBrain() {
           <div className="flex items-center rounded-full border border-border/60 p-0.5 text-xs">
             <button
               type="button"
+              aria-pressed={mode === "ask"}
               onClick={() => setMode("ask")}
               className={cn("flex items-center gap-1 rounded-full px-2.5 py-1", mode === "ask" ? "bg-primary/20 text-primary" : "text-muted-foreground")}
             >
@@ -191,6 +192,7 @@ export function SecondBrain() {
             </button>
             <button
               type="button"
+              aria-pressed={mode === "search"}
               onClick={() => setMode("search")}
               className={cn("flex items-center gap-1 rounded-full px-2.5 py-1", mode === "search" ? "bg-primary/20 text-primary" : "text-muted-foreground")}
             >

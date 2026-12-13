@@ -35,7 +35,14 @@ export function Header() {
   // "/" focuses the task filter; Escape clears it while focused
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTypingTarget(e.target)) {
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isTypingTarget(e.target) &&
+        !document.querySelector('[role="dialog"]')
+      ) {
         e.preventDefault()
         searchRef.current?.focus()
       } else if (e.key === "Escape" && document.activeElement === searchRef.current && search) {

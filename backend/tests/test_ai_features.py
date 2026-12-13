@@ -250,9 +250,7 @@ def test_assist_stream(client, monkeypatch):
 
 def test_assist_stream_unknown_action(client):
     r = client.post("/api/agents/assist/stream", json={"action": "vibecode", "text": "x"})
-    events = parse_sse(r.text)
-    assert events[-1][0] == "error"
-    assert "unknown assist action" in events[-1][1]["message"]
+    assert r.status_code == 422
 
 
 # --- usage telemetry endpoint ---

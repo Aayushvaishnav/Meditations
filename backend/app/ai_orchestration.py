@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -26,9 +27,11 @@ from app.util import day_bounds, local_today, monday_of, new_id, utc_now
 # Bounded Q&A context (plan §3.3 discipline: token cost stays O(1))
 ASK_MAX_SOURCES = 6
 ASK_SOURCE_CHARS = 1200
-ASK_MAX_HISTORY = 12  # render keeps the last 6 turns
+ASK_MAX_HISTORY = 20
 ASK_MAX_QUESTION = 4000
 ASSIST_SOURCE_CHARS = 6000
+ASSIST_MAX_TEXT = 20_000
+MAX_AI_TASKS = 15
 
 
 async def _request_model(session: AsyncSession, fast: bool = False):
@@ -377,7 +380,7 @@ async def decompose_task(body: DecomposeRequest, session: AsyncSession):
     )
 
     created = []
-    for i, sub in enumerate(review.subtasks):
+    for i, sub in enumerate(review.subtasks[:MAX_AI_TASKS]):
         subtask = Task(
             id=new_id(),
             title=sub.title,
@@ -418,12 +421,13 @@ async def capture(body: CaptureRequest, session: AsyncSession):
 
     tz_info = ZoneInfo(tz_name)
     created = []
-    for item in review.tasks:
+    warnings: list[str] = []
+    for item in review.tasks[:MAX_AI_TASKS]:
         due_utc: dt.datetime | None = None
         deadline_date = None
         if item.due_time and not item.due_date:
-            raise HTTPException(status_code=502, detail="AI returned a time without a date")
-        if item.due_date:
+            warnings.append(f"Ignored due time without date for '{item.title}'")
+        elif item.due_date:
             try:
                 if item.due_time:
                     naive = dt.datetime.fromisoformat(f"{item.due_date}T{item.due_time}")
@@ -432,8 +436,8 @@ async def capture(body: CaptureRequest, session: AsyncSession):
                     due_utc = naive.astimezone(dt.timezone.utc).replace(tzinfo=None)
                 else:
                     deadline_date = dt.date.fromisoformat(item.due_date)
-            except ValueError as exc:
-                raise HTTPException(status_code=502, detail=f"AI returned an invalid date: {item.due_date}") from exc
+            except ValueError:
+                warnings.append(f"Ignored invalid due date '{item.due_date}' for '{item.title}'")
         task = Task(id=new_id(), title=item.title, due_date=due_utc, deadline_date=deadline_date, priority=item.priority, tags=item.tags)
         session.add(task)
         created.append(task)
@@ -453,7 +457,10 @@ async def capture(body: CaptureRequest, session: AsyncSession):
     await session.commit()
     for task in created:
         await session.refresh(task)
-    return {"tasks": [TaskResponse.model_validate(t).model_dump() for t in created], "journal_snippet": snippet}
+    payload: dict = {"tasks": [TaskResponse.model_validate(t).model_dump() for t in created], "journal_snippet": snippet}
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 async def _briefing_data(session: AsyncSession) -> dict:
@@ -569,18 +576,18 @@ async def morning_briefing_stream(session: AsyncSession):
 
 # --- ask my second brain (plan §6.3.5): retrieval + streamed cited answer ---
 class ChatTurn(BaseModel):
-    role: str  # "user" | "assistant"
-    content: str
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=ASK_MAX_QUESTION)
 
 
 class AskRequest(BaseModel):
     question: str = Field(max_length=ASK_MAX_QUESTION)
-    history: list[ChatTurn] = []
+    history: list[ChatTurn] = Field(default_factory=list, max_length=ASK_MAX_HISTORY)
 
 
 class AssistRequest(BaseModel):
-    action: str  # improve | continue | summarize
-    text: str
+    action: Literal["improve", "continue", "summarize"]
+    text: str = Field(max_length=ASSIST_MAX_TEXT)
 
 
 def _citation_meta(hit) -> dict:

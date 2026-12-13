@@ -71,13 +71,12 @@ describe("wall clock timer", () => {
     timer().reset(); timer().setTask("another-task"); timer().setWorkMinutes(10)
     expect(timer().takeEvents()).toEqual([{ type: "work-done", taskId: "completed-task", workMinutes: 5 }])
   })
-  it("rehydrates settings but not running progress", async () => {
+  it("rehydrates active running timer and reconciles elapsed wall-clock time", async () => {
     timer().setMode("stopwatch"); timer().setTask("task"); timer().start()
     vi.setSystemTime(90000); timer().tick()
-    const persisted = JSON.parse(localStorage.getItem("journal-focus-timer")!).state
-    expect(Object.keys(persisted).sort()).toEqual(["breakMinutes", "mode", "open", "taskId", "workMinutes"])
+    vi.setSystemTime(120000)
     await useFocusTimer.persist.rehydrate()
-    expect(timer().running).toBe(false); expect(timer().elapsed).toBe(0)
+    expect(timer().running).toBe(true); expect(timer().elapsed).toBe(120)
     expect(timer().mode).toBe("stopwatch"); expect(timer().taskId).toBe("task")
   })
 })

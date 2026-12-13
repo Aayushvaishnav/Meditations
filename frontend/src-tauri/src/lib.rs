@@ -507,6 +507,7 @@ pub fn run() {
                     .with_handler(|app, _shortcut, event| {
                         if event.state == ShortcutState::Pressed {
                             show_main(app);
+                            let _ = app.emit("focus-quick-add", ());
                         }
                     })
                     .build(),

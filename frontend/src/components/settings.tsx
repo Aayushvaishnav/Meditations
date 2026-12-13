@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { BackupSettings } from "@/components/backup-settings"
 import { ExportSettings } from "@/components/export-settings"
+import { HabitsPanel } from "@/components/habits-panel"
 import { WebhookSettings } from "@/components/webhook-settings"
 import { CalendarSettings } from "@/components/calendar-settings"
 import { CalendarImportSettings } from "@/components/calendar-import-settings"
@@ -97,7 +98,7 @@ function AISettingsCard() {
   return (
     <Card title="AI provider" icon={Bot}>
       <div className="grid gap-3">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Provider">
             <select
               value={provider}
@@ -108,10 +109,18 @@ function AISettingsCard() {
               <option value="anthropic">Anthropic</option>
             </select>
           </Field>
-          <Field label="Model name" hint="e.g. llama3.2:3b, gpt-4o-mini, claude-3-5-sonnet-latest, ag/gemini-3.8-flash-high (Antigravity)">
+          <Field label="Model name" hint="e.g. llama3.2:3b, gpt-4o-mini, claude-3-5-sonnet-latest">
             <Input value={modelName} onChange={(e) => setDraft({ ...draft, model_name: e.target.value })} className="h-9" />
           </Field>
         </div>
+        <Field label="Fast model (optional)" hint="Used for quick capture, morning briefing, Q&A, and editor assists. Falls back to the main model when blank.">
+          <Input
+            value={fastModelName}
+            onChange={(e) => setDraft({ ...draft, fast_model_name: e.target.value })}
+            placeholder="Leave blank to use the main model"
+            className="h-9"
+          />
+        </Field>
         <Field label="Base URL" hint="Leave empty for the provider default (api.openai.com / api.anthropic.com)">
           <Input value={baseUrl} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} placeholder="http://localhost:11434/v1" className="h-9" />
         </Field>
@@ -443,6 +452,7 @@ export function SettingsView() {
           <UsageCard />
           <PrefsCard />
         </div>
+        <HabitsPanel />
         <BackupSettings />
         <ExportSettings />
         <CalendarImportSettings />

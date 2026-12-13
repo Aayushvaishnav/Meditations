@@ -81,9 +81,13 @@ function CaptureDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             size="sm"
             disabled={capture.isPending || !text.trim()}
             onClick={async () => {
-              await capture.mutateAsync(text.trim())
-              setText("")
-              onOpenChange(false)
+              try {
+                await capture.mutateAsync(text.trim())
+                setText("")
+                onOpenChange(false)
+              } catch {
+                // Error toast is already surfaced by useCapture.onError
+              }
             }}
           >
             <Sparkles /> {capture.isPending ? "Capturing…" : "Capture"}
@@ -162,6 +166,7 @@ export function QuickAdd() {
         <Sparkles className="size-4 shrink-0 text-primary" />
         <Input
           id="quick-add-input"
+          aria-label="Quick add task"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {

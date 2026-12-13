@@ -174,15 +174,24 @@ async def test_storage_deadline_constraint(schema):
         await engine.dispose()
 
 
-def test_capture_time_without_date_rejected(client, monkeypatch):
+def test_capture_time_without_date_ignored_with_warning(client, monkeypatch):
     from app import agents
 
     async def fake(*args, **kwargs):
         return agents.CaptureOutput(tasks=[agents.CapturedTask(title='invalid', due_time='09:00')], journal_snippet='')
 
     monkeypatch.setattr(agents, 'run_capture', fake)
-    assert client.post('/api/agents/capture', json={'text': 'capture'}).status_code == 502
-    assert client.get('/api/tasks').json() == []
+    res = client.post('/api/agents/capture', json={'text': 'capture'})
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body['tasks']) == 1
+    assert body['tasks'][0]['title'] == 'invalid'
+    assert body['tasks'][0]['due_date'] is None
+    assert body['tasks'][0]['deadline'] == {'kind': 'none'}
+    assert body['warnings'] == ["Ignored due time without date for 'invalid'"]
+    tasks = client.get('/api/tasks').json()
+    assert len(tasks) == 1
+    assert tasks[0]['due_date'] is None
 
 
 def test_date_weekly_recurrence_crosses_year(client):

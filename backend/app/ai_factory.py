@@ -320,11 +320,6 @@ async def load_prompt_overrides(session: AsyncSession) -> dict[str, str]:
     return {row.key.removeprefix("prompt_"): row.value for row in rows if row.value.strip()}
 
 
-async def save_prompt_override(session: AsyncSession, agent: str, value: str | None) -> None:
-    """Set (or clear with None/"") one agent's prompt override."""
-    await save_ai_settings(session, {f"prompt_{agent}": value})
-
-
 def create_agent_model(settings: AISettings | None = None, resilient: bool = True, fast: bool = False) -> Model:
     """Instantiate a pydantic-ai model from the given (or env) settings.
 
@@ -345,14 +340,18 @@ def create_agent_model(settings: AISettings | None = None, resilient: bool = Tru
             provider=AnthropicProvider(api_key=s.ai_api_key, base_url=s.ai_base_url),
         )
     else:
+        from openai import AsyncOpenAI
         from pydantic_ai.models.openai import OpenAIChatModel
         from pydantic_ai.providers.openai import OpenAIProvider
 
+        # Disable OpenAI SDK retries so ResilientModel is the sole retry layer
+        client = AsyncOpenAI(
+            base_url=s.ai_base_url or "https://api.openai.com/v1",
+            api_key=s.ai_api_key or "not-needed",
+            max_retries=0,
+        )
         model = OpenAIChatModel(
             model_name,
-            provider=OpenAIProvider(
-                base_url=s.ai_base_url or "https://api.openai.com/v1",
-                api_key=s.ai_api_key or "not-needed",
-            ),
+            provider=OpenAIProvider(openai_client=client),
         )
     return ResilientModel(model) if resilient else model

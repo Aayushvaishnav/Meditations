@@ -14,6 +14,7 @@ import type { AppPrefs, SearchHit, SearchStatus, CalendarConnection, CalendarSyn
 export * from "./tasks"
 export * from "./journal"
 export * from "./ai"
+export * from "./habits"
 export * from "./calendar-imports"
 export * from "./query-keys"
 
@@ -56,6 +57,7 @@ export function useSaveAppPrefs() {
       return Promise.all([
         qc.invalidateQueries({ queryKey: ["app-prefs"] }),
         qc.invalidateQueries({ queryKey: ["scores-daily"] }),
+        qc.invalidateQueries({ queryKey: ["insights"] }),
       ])
     },
     onError: () => toast.error("Couldn't save preferences"),
@@ -96,12 +98,16 @@ function useFileDownload<T = void>(create: (input: T) => Promise<FileDownloadRes
   })
 }
 export function useReindex() {
+  const qc = useQueryClient()
   return useMutation({
     mutationFn: () => api.post<{ indexed: number; semantic: boolean }>("/search/reindex", {}),
-    onSuccess: (data) =>
+    onSuccess: (data) => {
+      qc.invalidateQueries({ queryKey: ["search-status"] })
+      qc.invalidateQueries({ queryKey: ["search"] })
       toast.success(`Rebuilt index — ${data.indexed} documents`, {
         description: data.semantic ? "Semantic embeddings refreshed." : "Embedding model unavailable — keyword index only.",
-      }),
+      })
+    },
     onError: () => toast.error("Couldn't rebuild the search index"),
   })
 }

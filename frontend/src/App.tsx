@@ -5,6 +5,7 @@ import { Sidebar } from "@/components/sidebar"
 import { useResumeCalendarReconciliation } from "@/hooks/api"
 import { THEMES, useUi } from "@/stores/ui"
 import { lazy, Suspense, useEffect } from "react"
+import { listen } from "@tauri-apps/api/event"
 import { SectionLoading } from "@/components/section-loading"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { BackendStatusBanner } from "@/components/backend-status-banner"
@@ -29,7 +30,26 @@ export default function App() {
   }, [theme])
 
   const section = useUi((s) => s.section)
+  const setSection = useUi((s) => s.setSection)
   useResumeCalendarReconciliation() // app resume triggers one calendar reconciliation pass
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return
+    let unlisten: (() => void) | undefined
+    listen("focus-quick-add", () => {
+      setSection("tasks")
+      window.setTimeout(() => {
+        document.getElementById("quick-add-input")?.focus()
+      }, 50)
+    })
+      .then((fn) => {
+        unlisten = fn
+      })
+      .catch(() => {})
+    return () => {
+      unlisten?.()
+    }
+  }, [setSection])
 
   return (
     <MotionConfig reducedMotion="user">

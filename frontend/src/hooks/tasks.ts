@@ -109,10 +109,17 @@ export function useUpdateTask() {
       if (ctx) rollbackTaskChange(qc, ctx.change)
       toast.error("Couldn't update task")
     },
-    onSettled: (_data, _error, _input, ctx) => Promise.all([
-      settleTaskChange(qc, ctx?.change),
-      invalidateTelemetry(qc),
-    ]),
+    onSettled: (_data, _error, input, ctx) => {
+      const affectsTelemetry =
+        input.patch.status !== undefined ||
+        input.patch.due_date !== undefined ||
+        input.patch.deadline !== undefined ||
+        input.patch.recurrence_rule !== undefined
+      return Promise.all([
+        settleTaskChange(qc, ctx?.change),
+        ...(affectsTelemetry ? [invalidateTelemetry(qc)] : []),
+      ])
+    },
   })
 }
 export function useDeleteTask() {
@@ -138,7 +145,12 @@ export function useCreateSession() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: { task_id?: string | null; duration_minutes: number; session_type?: string }) =>
-      api.post<Task>("/focus/sessions", input),
+      api.post<{ id: string; duration_minutes: number }>("/focus/sessions", input),
+    onSuccess: (_data, input) => {
+      const label = input.session_type === "pomodoro" ? "Pomodoro complete" : "Focus session logged"
+      toast.success(`${label} — ${input.duration_minutes}m logged`)
+    },
+    onError: () => toast.error("Couldn't log focus session"),
     onSettled: () => Promise.all([
       invalidateTasks(qc),
       qc.invalidateQueries({ queryKey: ["focus-summary"] }),
