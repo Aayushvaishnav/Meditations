@@ -2,11 +2,9 @@
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlmodel import select
 
-from app.calendar_sync.adapter import CalDAVError, RemoteResource, SyncChange, SyncResult, SyncTokenInvalid
+from app.calendar_sync.adapter import CalDAVError, RemoteResource, SyncTokenInvalid
 from app.calendar_sync.inbound import InboundFailure, InboundService
-from app.models import CalendarInboundEvent, CalendarInboundState
 from test_calendar_inbound import FakeAdapter, engine, sessions, seed, state_of, events_of, ics  # noqa: F401
 
 pytestmark = pytest.mark.anyio

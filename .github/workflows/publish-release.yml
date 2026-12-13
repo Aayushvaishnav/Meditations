@@ -16,6 +16,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'app-v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -44,9 +45,9 @@ jobs:
             const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
               owner, repo, release_id: release.id,
             });
-            for (const suffix of ['.AppImage', '.deb', '.rpm']) {
+            for (const suffix of ['.AppImage', '.deb', '.rpm', 'SHA256SUMS.txt']) {
               if (!assets.some(asset => asset.name.endsWith(suffix) && asset.size > 0 && asset.state === 'uploaded')) {
-                throw new Error(`Missing completed ${suffix} package`);
+                throw new Error(`Missing completed ${suffix} release asset`);
               }
             }
             await github.rest.repos.updateRelease({

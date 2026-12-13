@@ -73,7 +73,7 @@ def test_custom_snapshot_timezone_isolation(client):
     event = 'UID:a\r\nDTSTART;TZID=Overlay/Window:20260307T120000\r\nRRULE:FREQ=DAILY;COUNT=2'
     sources = [upload(client, calendar(event, extra=custom_zone('Overlay/Window', offset))).json()['source_id']
                for offset in ['+0530', '+0200']]
-    for source, clock in zip(sources, ['06:30:00Z', '10:00:00Z']):
+    for source, clock in zip(sources, ['06:30:00Z', '10:00:00Z'], strict=True):
         body = client.get(f'{BASE}/{source}/overlay' + WINDOW).json()
         assert not body['unplaced']
         assert all(i['interval']['start'].endswith(clock) for i in body['items'])

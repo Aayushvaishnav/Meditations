@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app import db
 from app.main import app
-from app.models import Task, TimeBlock, WebhookDelivery, WebhookVersion, utc_now
+from app.models import TimeBlock, WebhookDelivery, WebhookVersion
 from app.webhooks.service import Service
 
 

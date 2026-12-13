@@ -16,7 +16,6 @@ from pydantic_ai.models import Model, ModelRequestParameters
 import app.agents as agents
 from app.ai_factory import PROMPT_KEYS, create_agent_model
 from app.config import AISettings
-from app.models import DailyScore
 from app.routers import preferences
 from app.util import monday_of, utc_now
 
@@ -25,8 +24,8 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
     events = []
     for block in text.strip().split("\n\n"):
         lines = block.splitlines()
-        ev = next(l[7:] for l in lines if l.startswith("event: "))
-        data = json.loads(next(l[6:] for l in lines if l.startswith("data: ")))
+        ev = next(line[7:] for line in lines if line.startswith("event: "))
+        data = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
         events.append((ev, data))
     return events
 

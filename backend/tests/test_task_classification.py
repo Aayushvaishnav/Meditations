@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from app import migrations
-from app.models import Task
 from app.recovery import restore_database
 from app.schemas import TaskResponse
 

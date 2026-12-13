@@ -103,7 +103,7 @@ async def update(identifier: str, body: Patch, request: Request) -> dict[str, An
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -131,7 +131,7 @@ async def remove(identifier: str, request: Request) -> Response:
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -171,7 +171,7 @@ async def test(identifier: str, request: Request) -> dict[str, Any]:
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)
@@ -206,7 +206,7 @@ async def retry(identifier: str, delivery_id: str, request: Request) -> dict[str
     svc = service(request)
     async with svc.lock:
         async with svc.sessions() as session:
-            await session.execute(
+            await session.exec(
                 text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0")
             )
             endpoint = await get_endpoint(session, identifier)

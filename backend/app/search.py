@@ -144,7 +144,7 @@ def journal_doc_id(day: dt.date) -> str:
 
 
 async def _execute(session: AsyncSession, sql: str, params: dict | None = None):
-    return await session.execute(text(sql), params or {})
+    return await session.exec(text(sql), params=params or {})
 
 
 async def index_document(
@@ -247,7 +247,7 @@ async def _embed_pending_batches(
         vectors = await _optional_embeddings([content for _, _, content in batch], embedding_pass)
         if vectors is None:
             return
-        for (doc_id, kind, content), vector in zip(batch, vectors):
+        for (doc_id, kind, content), vector in zip(batch, vectors, strict=False):
             # Guard against concurrent saves/deletes while inference was running
             current = (
                 await _execute(

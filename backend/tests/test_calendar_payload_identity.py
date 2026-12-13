@@ -6,7 +6,7 @@ import pytest
 from app.calendar_sync.adapter import RemoteResource
 from app.calendar_sync.outbound import OutboundFailure, _payload_identity
 from app.models import CalendarDispatch
-from tests.test_calendar_outbound import change, env, saved
+from tests.test_calendar_outbound import change, env, saved  # noqa: F401
 
 
 UID = 'identity@journal.local'

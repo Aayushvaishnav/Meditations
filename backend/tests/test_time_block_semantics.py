@@ -105,7 +105,7 @@ def test_invalid_local_is_422_and_atomic(client, zone, start, end, method):
 @pytest.mark.parametrize("dates,hours", [(["2026-03-01", "2026-03-08", "2026-03-15"], [14, 13, 13]), (["2026-10-25", "2026-11-01", "2026-11-08"], [13, 14, 14])])
 def test_weekly_nine_am_inputs_cross_dst(client, dates, hours):
     identifier = make_task(client)["id"]
-    for day, hour in zip(dates, hours):
+    for day, hour in zip(dates, hours, strict=True):
         block = create(client, local(identifier, f"{day}T09:00:00", f"{day}T10:00:00"))
         assert block["start_at"] == f"{day}T{hour:02}:00:00"
         assert block["end_at"] == f"{day}T{hour + 1:02}:00:00"

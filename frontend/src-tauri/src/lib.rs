@@ -147,6 +147,16 @@ fn restart_backend(app: tauri::AppHandle) -> BackendConnectionInfo {
     start_managed_backend(&app)
 }
 
+fn build_shutdown_request(port: u16, token: Option<&str>) -> String {
+    let auth_header = match token {
+        Some(tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
+        _ => String::new(),
+    };
+    format!(
+        "POST /api/internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_header}Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+}
+
 fn request_graceful_http_shutdown(port: u16, token: Option<&str>) {
     if let Ok(mut stream) = TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -154,13 +164,7 @@ fn request_graceful_http_shutdown(port: u16, token: Option<&str>) {
     ) {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        let auth_header = match token {
-            Some(tok) if !tok.is_empty() => format!("Authorization: Bearer {tok}\r\n"),
-            _ => String::new(),
-        };
-        let req = format!(
-            "POST /api/internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_header}Content-Length: 0\r\nConnection: close\r\n\r\n"
-        );
+        let req = build_shutdown_request(port, token);
         let _ = stream.write_all(req.as_bytes());
         let _ = stream.flush();
     }
@@ -235,6 +239,23 @@ fn emit_backend_status(app: &tauri::AppHandle, info: &BackendConnectionInfo) {
     let _ = app.emit("backend-status", info.clone());
 }
 
+fn maybe_import_legacy_db(legacy: &Path, db_path: &Path) -> Result<bool, String> {
+    if db_path.exists() {
+        return Ok(false);
+    }
+    let wal = PathBuf::from(format!("{}-wal", legacy.display()));
+    let shm = PathBuf::from(format!("{}-shm", legacy.display()));
+    if wal.exists() || shm.exists() {
+        return Err(format!(
+            "legacy db {} has WAL sidecars — stop the dev backend so it checkpoints, then retry the import",
+            legacy.display()
+        ));
+    }
+    std::fs::copy(legacy, db_path)
+        .map(|_| true)
+        .map_err(|err| format!("legacy db import failed: {err}"))
+}
+
 fn spawn_backend(
     app: &tauri::AppHandle,
     port: u16,
@@ -250,20 +271,9 @@ fn spawn_backend(
 
     // one-time, non-destructive import of a legacy dev database; skipped when
     // WAL sidecars exist (uncheckpointed writes + torn-copy risk)
-    if !db_path.exists() {
-        if let Ok(legacy) = std::env::var("MEDITATIONS_LEGACY_DB") {
-            let legacy = PathBuf::from(legacy);
-            let wal = PathBuf::from(format!("{}-wal", legacy.display()));
-            let shm = PathBuf::from(format!("{}-shm", legacy.display()));
-            if wal.exists() || shm.exists() {
-                log::warn!(
-                    "legacy db {} has WAL sidecars — stop the dev backend so it \
-                     checkpoints, then retry the import",
-                    legacy.display()
-                );
-            } else if let Err(err) = std::fs::copy(&legacy, &db_path) {
-                log::warn!("legacy db import failed: {err}");
-            }
+    if let Ok(legacy) = std::env::var("MEDITATIONS_LEGACY_DB") {
+        if let Err(err) = maybe_import_legacy_db(&PathBuf::from(legacy), &db_path) {
+            log::warn!("{err}");
         }
     }
 
@@ -529,4 +539,93 @@ pub fn run() {
                 graceful_stop_backend(app_handle);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generate_launch_token_is_64_char_unique_hex() {
+        let a = generate_launch_token().expect("token a");
+        let b = generate_launch_token().expect("token b");
+        assert_eq!(a.len(), 64);
+        assert_eq!(b.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn sidecar_binary_path_resolves_resource_layout() {
+        let base = Path::new("/opt/meditations/resources");
+        let resolved = sidecar_binary_path(base);
+        #[cfg(windows)]
+        let expected = base.join("binaries").join("meditations-backend").join("meditations-backend.exe");
+        #[cfg(not(windows))]
+        let expected = base.join("binaries").join("meditations-backend").join("meditations-backend");
+        assert_eq!(resolved, expected);
+    }
+
+    #[test]
+    fn backend_state_defaults_match_mode() {
+        let dev = BackendState::new(true, Some("/tmp/logs".into())).snapshot();
+        assert_eq!(dev.status, "dev");
+        assert!(dev.port.is_none());
+        assert!(dev.token.is_none());
+        assert_eq!(dev.log_dir.as_deref(), Some("/tmp/logs"));
+
+        let prod = BackendState::new(false, None).snapshot();
+        assert_eq!(prod.status, "stopped");
+    }
+
+    #[test]
+    fn shutdown_request_includes_bearer_token_when_present() {
+        let with_tok = build_shutdown_request(8123, Some("secret-tok"));
+        assert!(with_tok.starts_with("POST /api/internal/shutdown HTTP/1.1\r\n"));
+        assert!(with_tok.contains("Host: 127.0.0.1:8123\r\n"));
+        assert!(with_tok.contains("Authorization: Bearer secret-tok\r\n"));
+
+        let without_tok = build_shutdown_request(8123, None);
+        assert!(!without_tok.contains("Authorization:"));
+
+        let empty_tok = build_shutdown_request(8123, Some(""));
+        assert!(!empty_tok.contains("Authorization:"));
+    }
+
+    #[test]
+    fn legacy_db_import_respects_existing_and_wal_guards() {
+        let dir = std::env::temp_dir().join(format!(
+            "meditations-legacy-test-{}",
+            generate_launch_token().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("legacy.db");
+        let target = dir.join("journal.db");
+        std::fs::write(&legacy, b"legacy-sqlite-bytes").unwrap();
+
+        // Blocks when -wal exists
+        let wal = PathBuf::from(format!("{}-wal", legacy.display()));
+        std::fs::write(&wal, b"wal").unwrap();
+        assert!(maybe_import_legacy_db(&legacy, &target).is_err());
+        assert!(!target.exists());
+        std::fs::remove_file(&wal).unwrap();
+
+        // Blocks when -shm exists
+        let shm = PathBuf::from(format!("{}-shm", legacy.display()));
+        std::fs::write(&shm, b"shm").unwrap();
+        assert!(maybe_import_legacy_db(&legacy, &target).is_err());
+        assert!(!target.exists());
+        std::fs::remove_file(&shm).unwrap();
+
+        // Copies cleanly when unencumbered
+        assert_eq!(maybe_import_legacy_db(&legacy, &target), Ok(true));
+        assert_eq!(std::fs::read(&target).unwrap(), b"legacy-sqlite-bytes");
+
+        // Does not overwrite existing target
+        std::fs::write(&legacy, b"changed").unwrap();
+        assert_eq!(maybe_import_legacy_db(&legacy, &target), Ok(false));
+        assert_eq!(std::fs::read(&target).unwrap(), b"legacy-sqlite-bytes");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

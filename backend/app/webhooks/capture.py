@@ -8,15 +8,6 @@ from weakref import WeakKeyDictionary
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import Session
 
-_enabled_webhooks_cache: WeakKeyDictionary[object, bool] = WeakKeyDictionary()
-
-
-def invalidate_webhook_cache(engine: object | None = None) -> None:
-    if engine is None:
-        _enabled_webhooks_cache.clear()
-    else:
-        _enabled_webhooks_cache.pop(engine, None)
-
 from app.models import (
     Task,
     TimeBlock,
@@ -25,6 +16,15 @@ from app.models import (
     new_id,
     utc_now,
 )
+
+_enabled_webhooks_cache: WeakKeyDictionary[object, bool] = WeakKeyDictionary()
+
+
+def invalidate_webhook_cache(engine: object | None = None) -> None:
+    if engine is None:
+        _enabled_webhooks_cache.clear()
+    else:
+        _enabled_webhooks_cache.pop(engine, None)
 
 
 def scalar(value: Any) -> Any:
@@ -122,7 +122,7 @@ def capture(session: Session, flush_context: Any, instances: Any) -> None:
     # Serialize endpoint selection with configuration changes before reading privacy policy
     session.execute(text("UPDATE webhook_endpoints SET enabled=enabled WHERE 0"))
     endpoints = session.scalars(
-        select(WebhookEndpoint).where(WebhookEndpoint.enabled == True)
+        select(WebhookEndpoint).where(WebhookEndpoint.enabled.is_(True))
     ).all()
     if engine is not None:
         try:

@@ -6,8 +6,6 @@ import hmac
 import logging
 import time
 from datetime import timedelta
-from pathlib import Path
-from uuid import uuid4
 
 import httpx
 from sqlalchemy import delete, select

@@ -15,29 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend-timezones:
-    name: Frontend timezones
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install locked dependencies
-        run: npm ci
-      - name: Verify timezone runner failure propagation
-        run: node --test scripts/test-timezones.node-test.mjs
-      - name: Run timezone regressions
-        run: npm run test:timezones
-
   backend:
-    name: Backend tests
+    name: Backend lint, OpenAPI & tests
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -56,16 +37,19 @@ jobs:
         run: uv python install 3.12
       - name: Install locked dependencies
         run: uv sync --locked --python 3.12 --group dev
+      - name: Lint backend (ruff)
+        run: uv run --locked --no-sync ruff check app tests scripts
+      - name: Verify OpenAPI TypeScript schema is up to date
+        env:
+          UV_NO_SYNC: "1"
+        run: node ../frontend/scripts/gen-api-types.mjs --check
       - name: Run backend tests
         run: uv run --locked --no-sync pytest
 
-  frontend:
-    name: Frontend ${{ matrix.check }}
+  frontend-static:
+    name: Frontend lint & build
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [test, build, lint]
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -80,5 +64,75 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install locked dependencies
         run: npm ci
-      - name: Run frontend ${{ matrix.check }}
-        run: npm run ${{ matrix.check }}
+      - name: Lint frontend (oxlint)
+        run: npm run lint
+      - name: Typecheck and build frontend
+        run: npm run build
+
+  frontend-tests:
+    name: Frontend unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run frontend tests
+        run: npm run test
+
+  frontend-timezones:
+    name: Frontend timezones
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Verify timezone runner failure propagation
+        run: node --test scripts/test-timezones.node-test.mjs
+      - name: Run timezone regressions
+        run: npm run test:timezones
+
+  tauri-rust:
+    name: Tauri Rust clippy & tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/src-tauri
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libssl-dev libdbus-1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Ensure frontendDist placeholder exists for Tauri macro
+        run: mkdir -p frontend/dist
+      - name: Clippy & Rust unit tests
+        working-directory: frontend/src-tauri
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test

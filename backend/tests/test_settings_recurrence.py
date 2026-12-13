@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 
-import pytest
 
 import app.recurrence as recurrence
 from app.util import utc_now
@@ -118,7 +117,6 @@ def test_prefs_roundtrip_and_score_default(client):
 
 # --- AI connection test (mocked runner) ---
 def test_ai_connection_test_ok(client, monkeypatch):
-    import time as _time
 
     class FakeResult:
         output = "OK"

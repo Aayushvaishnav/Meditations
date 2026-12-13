@@ -102,7 +102,8 @@ def _smoke_restore(binary: Path, backup: Path, target: Path, env: dict[str, str]
 
 
 def smoke(binary: Path, startup_timeout: float = 60.0,
-          calendar_server_url: str | None = None, calendar_import: bool = False) -> None:
+          calendar_server_url: str | None = None, calendar_import: bool = False,
+          api_token: str | None = None) -> None:
     if calendar_server_url is not None:
         calendar_server_url = _local_calendar_url(calendar_server_url)
     binary = binary.resolve(strict=True)
@@ -121,6 +122,9 @@ def smoke(binary: Path, startup_timeout: float = 60.0,
         env.update(JOURNAL_DB_PATH=str(db), MEDITATIONS_HOST="127.0.0.1",
                    MEDITATIONS_PORT="0", HF_HUB_OFFLINE="1",
                    JOURNAL_SCHEDULED_REVIEWS="false")
+        if api_token is not None:
+            env["JOURNAL_API_TOKEN"] = api_token
+            env["JOURNAL_ALLOW_LOCALHOST_CORS"] = "false"
         process = subprocess.Popen([str(binary)], cwd=root, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, errors="replace")
@@ -160,10 +164,14 @@ def smoke(binary: Path, startup_timeout: float = 60.0,
 
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-            def request(method: str, path: str, expected: int, payload=None, *, raw=False):
+            def request(method: str, path: str, expected: int, payload=None, *, raw=False,
+                        auth: bool = True, override_token: str | None = None):
                 data = None if payload is None else json.dumps(payload).encode()
-                req = urllib.request.Request(base + path, data=data, method=method,
-                                             headers={"Content-Type": "application/json"})
+                headers = {"Content-Type": "application/json"}
+                token = override_token if override_token is not None else (api_token if auth else None)
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
                 try:
                     response = opener.open(req, timeout=10)
                 except urllib.error.HTTPError as error:
@@ -187,7 +195,10 @@ def smoke(binary: Path, startup_timeout: float = 60.0,
                 if not condition:
                     raise SmokeError(message)
 
-            require(request("GET", "/api/health", 200) == {"status": "ok"}, "invalid health response")
+            require(request("GET", "/api/health", 200, auth=False) == {"status": "ok"}, "invalid health response")
+            if api_token is not None:
+                request("GET", "/api/lists", 401, auth=False)
+                request("GET", "/api/lists", 401, override_token="wrong-token")
             collection = request("POST", "/api/lists", 201, {"name": "Smoke list"})
             list_path = "/api/lists/" + collection["id"]
             require(request("GET", list_path, 200)["name"] == "Smoke list", "list read mismatch")
@@ -242,11 +253,12 @@ def main() -> int:
     parser.add_argument("--startup-timeout", type=float, default=60.0)
     parser.add_argument("--calendar-server-url", help="disposable loopback CalDAV test server only")
     parser.add_argument('--calendar-import', action='store_true', help='exercise opaque local calendar imports')
+    parser.add_argument('--api-token', help='require Bearer auth on the sidecar and verify 401 rejection')
     args = parser.parse_args()
     if args.startup_timeout <= 0:
         parser.error("--startup-timeout must be positive")
     try:
-        smoke(args.binary, args.startup_timeout, args.calendar_server_url, args.calendar_import)
+        smoke(args.binary, args.startup_timeout, args.calendar_server_url, args.calendar_import, args.api_token)
     except (OSError, SmokeError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -76,19 +76,26 @@ def project(rows, start, end):
                 is_date = not isinstance(dtstart, datetime)
                 seed = datetime.combine(dtstart, time()) if is_date else dtstart
                 dates = {seed}
-                def source_value(value, property_params):
+                def source_value(
+                    value,
+                    property_params,
+                    _dtstart=dtstart,
+                    _is_date=is_date,
+                    _zones=zones,
+                    _seed=seed,
+                ):
                     if isinstance(value, tuple):
                         raise ProjectionError('unsupported_recurrence')
-                    if isinstance(value, datetime) != isinstance(dtstart, datetime):
+                    if isinstance(value, datetime) != isinstance(_dtstart, datetime):
                         raise ProjectionError('unsupported_recurrence')
-                    if is_date:
+                    if _is_date:
                         return datetime.combine(value, time())
                     if property_params.get('TZID'):
                         zone_id = str(property_params['TZID'])
-                        value = value.replace(tzinfo=zones.get(zone_id) or ZoneInfo(zone_id))
-                    if (value.tzinfo is None) != (seed.tzinfo is None):
+                        value = value.replace(tzinfo=_zones.get(zone_id) or ZoneInfo(zone_id))
+                    if (value.tzinfo is None) != (_seed.tzinfo is None):
                         raise ProjectionError('unsupported_recurrence')
-                    return value.astimezone(seed.tzinfo) if value.tzinfo else value
+                    return value.astimezone(_seed.tzinfo) if value.tzinfo else value
                 rules = comp.get('RRULE', [])
                 if not isinstance(rules, list):
                     rules = [rules]
@@ -124,8 +131,8 @@ def project(rows, start, end):
                         if value.date() > end + timedelta(days=2):
                             break
                         dates.add(value)
-                def values(key):
-                    props = comp.get(key, [])
+                def values(key, _comp=comp):
+                    props = _comp.get(key, [])
                     if not isinstance(props, list):
                         props = [props]
                     result = set()

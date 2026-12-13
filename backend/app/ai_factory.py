@@ -29,7 +29,6 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.config import AISettings, get_ai_settings
 from app.credentials import (
     CredentialStoreError,
-    KeyringBackend,
     OSSecretStore,
     _select_backend,
 )

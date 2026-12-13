@@ -152,7 +152,7 @@ async def test_migrated_schema_matches_current_model_contract(engine):
     from sqlalchemy import inspect
     from sqlmodel import SQLModel
 
-    from app import models  # noqa: F401; register all model tables
+    from app import models  # noqa: F401 — register all model tables
 
     def contract(conn):
         inspector = inspect(conn)

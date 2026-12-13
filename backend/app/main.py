@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.webhooks import capture as webhook_capture
+from app.webhooks import capture as webhook_capture  # noqa: F401 — registers SQLAlchemy hooks
 from app.webhooks.router import router as webhook_router
 from app import db
 from app.config import get_app_settings

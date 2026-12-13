@@ -145,7 +145,6 @@ def test_quota_error_retries_after_reset_hint_once(no_wait, monkeypatch):
 
 
 def test_transient_5xx_walks_backoff_ladder(no_wait):
-    sleeps = []
     model = ai_factory.ResilientModel(FlakyModel(failures=99))
     with pytest.raises(ModelHTTPError):
         _run(model)

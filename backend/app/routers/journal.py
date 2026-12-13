@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query
-from sqlalchemy import func, or_, text
+from sqlalchemy import func, or_
 from app.document_status import JournalDocumentStatus, journal_document_status
 from sqlmodel import SQLModel, select
 

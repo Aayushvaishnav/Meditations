@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from test_smoke_sidecar import check_cleanup, fake_sidecar, module
+from test_smoke_sidecar import check_cleanup, fake_sidecar, module  # noqa: F401
 
 
 def test_offline_restore_after_server_shutdown(fake_sidecar):
