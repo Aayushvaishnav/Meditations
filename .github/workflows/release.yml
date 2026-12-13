@@ -207,7 +207,7 @@ jobs:
 
       - name: Generate Windows bundle checksums
         run: |
-          uv run --directory backend --locked --no-sync python - <<'EOF'
+          backend/.venv/Scripts/python.exe - <<'EOF'
           import glob, hashlib, os
           paths = []
           for pattern in ("nsis/*.exe", "msi/*.msi"):
